@@ -1,0 +1,19 @@
+@import 'tailwindcss';
+
+/* Switches `dark:` from the OS-only media query to also respond to a `.dark` class on
+   <html> — the toggle in App.tsx sets that class, so it can override the system default. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  background: #ffffff;
+  color: #111827;
+}
+
+html.dark body {
+  background: #0f172a;
+  color: #f1f5f9;
+}

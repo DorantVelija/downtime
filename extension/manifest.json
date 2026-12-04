@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Social Battery — WhatsApp Signal",
+  "version": "0.1.0",
+  "description": "Passively reads WhatsApp Web message metadata (timestamps, lengths, not content) to update your Social Battery Calendar. Raw text is only ever used once for a personality read, then discarded.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://web.whatsapp.com/*", "http://localhost:4000/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Social Battery — WhatsApp Signal"
+  }
+}
