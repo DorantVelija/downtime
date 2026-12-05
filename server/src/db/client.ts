@@ -55,6 +55,9 @@ addColumnIfMissing('wellness_daily', 'medication_taken', 'INTEGER');
 addColumnIfMissing('wellness_daily', 'medication_scheduled', 'INTEGER');
 addColumnIfMissing('wellness_daily', 'cycle_day', 'INTEGER');
 addColumnIfMissing('wellness_daily', 'cycle_length', 'INTEGER');
+// Google events: 1 if you organize it (your own), 0 if someone else does. Deleting your own
+// tells the people from your chats; someone else cancelling theirs doesn't.
+addColumnIfMissing('events', 'organizer_self', 'INTEGER');
 
 // One-time cleanup for databases hit by the old routine backfill bug: opening the Log tab
 // materialized routines 30 days into the past (even before the routine existed), which
@@ -70,3 +73,51 @@ db.exec(`
       OR start < (SELECT datetime(date(r.created_at)) FROM routines r WHERE r.id = events.routine_id)
     )
 `);
+
+// Work and uni are must-dos (routines keep their own Mandatory / Flexible setting). Before
+// this only routines could be mandatory, so every plan from the calendar, the forms and the
+// seed counted as optional ("Mandatory: 0h" everywhere). Applies to every way an event gets
+// in, and once to the ones already there.
+db.exec(`
+  CREATE TRIGGER IF NOT EXISTS events_default_mandatory AFTER INSERT ON events
+  WHEN NEW.mandatory = 0 AND NEW.source != 'routine' AND (NEW.is_work = 1 OR NEW.activity_type IN ('work', 'uni'))
+  BEGIN UPDATE events SET mandatory = 1 WHERE id = NEW.id; END;
+  CREATE TRIGGER IF NOT EXISTS events_default_mandatory_upd AFTER UPDATE OF is_work, activity_type ON events
+  WHEN NEW.mandatory = 0 AND NEW.source != 'routine' AND (NEW.is_work = 1 OR NEW.activity_type IN ('work', 'uni'))
+  BEGIN UPDATE events SET mandatory = 1 WHERE id = NEW.id; END;
+`);
+if (!db.prepare("SELECT 1 FROM app_settings WHERE key = 'mandatory_backfill_v1'").get()) {
+  db.exec(`UPDATE events SET mandatory = 1 WHERE mandatory = 0 AND source != 'routine' AND (is_work = 1 OR activity_type IN ('work', 'uni'))`);
+  db.prepare("INSERT INTO app_settings (key, value) VALUES ('mandatory_backfill_v1', '1')").run();
+}
+
+// Repair, once: older Google syncs replaced the people on plans made in the app with Google's
+// attendee list (always empty for those), so "Dinner with Ana" lost Ana. Relink from the title,
+// only to people who already exist with exactly that name ("Jovan" also matches "Jovan (manager)").
+if (!db.prepare("SELECT 1 FROM app_settings WHERE key = 'people_relink_v1'").get()) {
+  const people = db.prepare('SELECT id, display_name FROM people').all() as { id: number; display_name: string }[];
+  const find = (name: string) => {
+    const n = name.trim().toLowerCase();
+    return people.find((p) => {
+      const d = p.display_name.trim().toLowerCase();
+      return d === n || d.replace(/\s*\(.*\)$/, '') === n;
+    });
+  };
+  const orphans = db
+    .prepare(
+      `SELECT id, title, group_size FROM events e
+       WHERE source NOT IN ('calendar', 'routine') AND NOT EXISTS (SELECT 1 FROM event_people ep WHERE ep.event_id = e.id)`
+    )
+    .all() as { id: number; title: string; group_size: number }[];
+  const link = db.prepare('INSERT OR IGNORE INTO event_people (event_id, person_id) VALUES (?, ?)');
+  const size = db.prepare('UPDATE events SET group_size = MAX(group_size, ?) WHERE id = ?');
+  for (const e of orphans) {
+    const m = /\bwith (.+)$/i.exec(e.title) ?? /^meet (.+)$/i.exec(e.title);
+    if (!m) continue;
+    const found = m[1].split(/,|\band\b|&/i).map((x) => x.trim()).filter(Boolean).map(find);
+    if (!found.length || found.some((p) => !p)) continue; // all names known, or leave it alone
+    for (const p of found) link.run(e.id, p!.id);
+    size.run(found.length + 1, e.id);
+  }
+  db.prepare("INSERT INTO app_settings (key, value) VALUES ('people_relink_v1', '1')").run();
+}

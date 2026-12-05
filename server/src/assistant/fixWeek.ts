@@ -6,10 +6,13 @@
 //   - Mandatory events and routines are never touched.
 //   - Options, from least to most disruptive: shorten (long plans), move to another day,
 //     cancel. Cancel only wins if nothing gentler fixes it.
-//   - Plans with other invitees (Google meetings you didn't create here) are proposed but
-//     never applied by the app: you have to reschedule those with the people involved.
-//   - Nothing is applied without you saying yes, and a cancelled plan is *parked*, not
-//     lost, so it can come back on a day you have more energy.
+//   - Every proposal asks for your yes first (showing the exact message the people on the
+//     plan will get), then the app makes the change and sends it (see tellPeople.ts). Only
+//     Google meetings with invitees the app doesn't know stay advice: it can't tell them.
+//   - Safe changes (your own plans, nobody else on them, nothing mandatory) happen by
+//     themselves with "Fix overbooked days for me" on; you're told, with an Undo.
+//   - A cancelled plan is *parked*, not lost, so it can come back on a day you have more
+//     energy. Moves never land on top of another plan.
 import { db } from '../db/client.js';
 import { predictEventCost, getAttendeeIds, type EventRow } from '../scoring/costModel.js';
 import { simulateWeek, type DayForecast, type SimEvent } from '../scoring/batterySim.js';
@@ -23,6 +26,8 @@ import { runAutopilot } from '../autopilot/recovery.js';
 import { createEventRecord } from '../events/create.js';
 import { notify } from '../notifications.js';
 import { getAutopilotSettings } from '../autopilot/settings.js';
+import { findOverlap, nextFreeSlot, hm } from '../events/overlap.js';
+import { peopleOf, tellPeople, shortName, changeMessage } from './tellPeople.js';
 
 const RED = 40;
 
@@ -36,8 +41,12 @@ export interface FixProposal {
   toDate?: string;
   newStart?: string;
   newEnd?: string;
-  /** False when the plan has other invitees: shown as advice, the app won't apply it. */
+  /** False only for meetings with invitees the app can't reach: shown as advice. */
   canApply: boolean;
+  /** First names of the people on the plan, who get a message when it's applied. */
+  people: string[];
+  /** What each of them will get, shown before you confirm. */
+  messages: { name: string; text: string }[];
   impact: { date: string; before: number; after: number }[];
   summary: string;
 }
@@ -97,13 +106,16 @@ export function planFixes(opts: { onlyDates?: string[]; maxChanges?: number; exc
       if (!ws || used.has(e.id) || opts.exclude?.includes(e.id)) continue;
       // Automatic mode only touches your own social / free-time plans: never work, uni or
       // anything that looks like a class, exam or shift (those you'd want to decide).
-      if (opts.noCancel && (!isMovable(e) || e.is_work || OBLIGATION_TYPES.has(e.activity_type) || OBLIGATION_RE.test(e.title))) continue;
+      // It also never changes a plan someone else is on: that needs you (and a message to them).
+      const attendees = getAttendeeIds(e.id);
+      if (opts.noCancel && (!isMovable(e) || attendees.length > 0 || e.is_work || OBLIGATION_TYPES.has(e.activity_type) || OBLIGATION_RE.test(e.title))) continue;
       const from = dateKey(new Date(e.start));
       if (!redDates.has(from) || e.mandatory || e.source === 'routine' || ws.predictedCost < 10) continue;
       if (new Date(e.start) <= now) continue; // already started
 
-      const canApply = isMovable(e);
-      const attendees = getAttendeeIds(e.id);
+      const reach = attendees.length ? peopleOf(e.id) : [];
+      const people = reach.map((p) => shortName(p.name));
+      const canApply = isMovable(e) || people.length > 0;
       const durMs = new Date(e.end).getTime() - new Date(e.start).getTime();
       const options: { action: FixAction; replacement: SimEvent | null; toDate?: string; newStart?: string; newEnd?: string }[] = [];
 
@@ -121,8 +133,15 @@ export function planFixes(opts: { onlyDates?: string[]; maxChanges?: number; exc
         const old = new Date(e.start);
         start.setHours(old.getHours(), old.getMinutes(), 0, 0);
         if (start <= now) continue;
-        const newStart = start.toISOString();
-        const newEnd = new Date(start.getTime() + durMs).toISOString();
+        let newStart = start.toISOString();
+        let newEnd = new Date(start.getTime() + durMs).toISOString();
+        if (findOverlap(newStart, newEnd, e.id)) {
+          // Same time is taken that day: the nearest free time instead, or skip the day.
+          const slot = nextFreeSlot(newStart, newEnd, e.id);
+          if (!slot || Math.abs(new Date(slot.start).getTime() - start.getTime()) > 4 * 3_600_000) continue;
+          newStart = slot.start;
+          newEnd = slot.end;
+        }
         const cost = predictEventCost({ ...e, start: newStart, end: newEnd }, attendees).predictedCost;
         options.push({ action: 'move', replacement: { ...ws, start: newStart, end: newEnd, predictedCost: cost }, toDate: day.date, newStart, newEnd });
       }
@@ -134,7 +153,9 @@ export function planFixes(opts: { onlyDates?: string[]; maxChanges?: number; exc
         const [red, shortfall] = score(f);
         if (red > curRed || (red === curRed && shortfall >= curShort - 1)) continue; // must clearly help
         if (opt.toDate && f.find((d) => d.date === opt.toDate)!.endOfDayBattery < RED) continue; // don't just move the problem
-        const key = [red, Math.round(shortfall / 5) + ACTION_PENALTY[opt.action] + (canApply ? 0 : 1.5)];
+        // Changing a plan with people costs a little more (they're affected), so a solo plan
+        // that fixes the day as well is preferred.
+        const key = [red, Math.round(shortfall / 5) + ACTION_PENALTY[opt.action] + (canApply ? 0 : 1.5) + (people.length ? 0.5 : 0)];
 
         if (!best || key[0] < best.key[0] || (key[0] === best.key[0] && key[1] < best.key[1])) {
           const impact = f
@@ -144,9 +165,11 @@ export function planFixes(opts: { onlyDates?: string[]; maxChanges?: number; exc
           const toImp = opt.toDate ? impact.find((x) => x.date === opt.toDate) : undefined;
           const delta = (x: { before: number; after: number } | undefined, date: string) =>
             x ? `${x.before}% → ${x.after}%` : `stays at ${f.find((d) => d.date === date)?.endOfDayBattery ?? '?'}%`;
+          const sameTime = opt.newStart && new Date(opt.newStart).getHours() === new Date(e.start).getHours() && new Date(opt.newStart).getMinutes() === new Date(e.start).getMinutes();
+          const at = opt.newStart && !sameTime ? ` at ${hm(opt.newStart)}` : '';
           const summary =
             opt.action === 'move'
-              ? `Move ${e.title} from ${dayWord(from)} to ${dayWord(opt.toDate!)}: ${dayWord(from)} ${delta(fromImp, from)}, ${dayWord(opt.toDate!)} ${delta(toImp, opt.toDate!)}.`
+              ? `Move ${e.title} from ${dayWord(from)} to ${dayWord(opt.toDate!)}${at}: ${dayWord(from)} ${delta(fromImp, from)}, ${dayWord(opt.toDate!)} ${delta(toImp, opt.toDate!)}.`
               : opt.action === 'shorten'
                 ? `Shorten ${e.title} to ${fmtHours(Math.round((new Date(opt.newEnd!).getTime() - new Date(e.start).getTime()) / 60_000))}: ${dayWord(from)} ${delta(fromImp, from)}.`
                 : `Cancel ${e.title} (${dayWord(from)}): ${dayWord(from)} ${delta(fromImp, from)}. It gets parked so you can bring it back later.`;
@@ -163,8 +186,17 @@ export function planFixes(opts: { onlyDates?: string[]; maxChanges?: number; exc
               newStart: opt.newStart,
               newEnd: opt.newEnd,
               canApply,
+              people,
+              messages: reach.map((p) => ({
+                name: shortName(p.name),
+                text: changeMessage(
+                  e,
+                  opt.action === 'move' ? { kind: 'move', newStart: opt.newStart! } : opt.action === 'shorten' ? { kind: 'shorten', newEnd: opt.newEnd! } : { kind: 'cancel' },
+                  p.name
+                ),
+              })),
               impact,
-              summary: canApply ? summary : `${summary} (Has other invitees: reschedule it with them.)`,
+              summary: canApply ? summary : `${summary} (It has invitees I can't message: change it with them.)`,
             },
           };
         }
@@ -192,7 +224,7 @@ export function planFixes(opts: { onlyDates?: string[]; maxChanges?: number; exc
   return { before: forecast, after: current, redBefore, redAfter, proposals, message };
 }
 
-// ---- applying (always after the user said yes) --------------------------------------------
+// ---- applying (one tap from you, or automatic for safe changes) ----------------------------
 
 /** Cancels a plan without losing it: saved to parked_plans, removed from the calendar
  * (and Google, with its recharge buffers). */
@@ -223,27 +255,42 @@ export async function parkEvent(event: EventRow, reason: string): Promise<number
   return Number(result.lastInsertRowid);
 }
 
-export async function applyFix(p: { eventId: number; action: FixAction; newStart?: string; newEnd?: string }): Promise<{ ok: boolean; message: string }> {
+/** Makes one change. People on the plan get a message about it (or one waits in your
+ * notifications); `told` says which, for the reply. */
+export async function applyFix(p: { eventId: number; action: FixAction; newStart?: string; newEnd?: string }): Promise<{ ok: boolean; message: string; told?: string }> {
   const event = db.prepare('SELECT * FROM events WHERE id = ?').get(p.eventId) as EventRow | undefined;
-  if (!event) return { ok: false, message: 'That event no longer exists.' };
+  if (!event) return { ok: false, message: 'That plan no longer exists.' };
   if (event.mandatory || event.source === 'routine') return { ok: false, message: `${event.title} is mandatory, so I won't change it.` };
-  if (!isMovable(event)) return { ok: false, message: `${event.title} has other invitees: reschedule it with them, and I'll pick up the change.` };
+  const people = peopleOf(event.id);
+  if (!isMovable(event) && people.length === 0) return { ok: false, message: `${event.title} has invitees I can't message: change it with them, and I'll pick up the change.` };
 
   if (p.action === 'move' && p.newStart) {
-    const r = await moveEvent(event, new Date(p.newStart));
-    return { ok: true, message: `Moved ${event.title} to ${dayWord(dateKey(new Date(r.start)))}.${r.googleError ? ` (Google: ${r.googleError})` : ''}` };
+    let target = new Date(p.newStart);
+    const len = new Date(event.end).getTime() - new Date(event.start).getTime();
+    // Something was added there since the proposal: take the nearest free time instead.
+    if (findOverlap(target.toISOString(), new Date(target.getTime() + len).toISOString(), event.id)) {
+      const slot = nextFreeSlot(target.toISOString(), new Date(target.getTime() + len).toISOString(), event.id);
+      if (!slot) return { ok: false, message: `${dayWord(dateKey(target))} filled up, so I didn't move ${event.title}. Re-check the week.` };
+      target = new Date(slot.start);
+    }
+    const r = await moveEvent(event, target);
+    const told = tellPeople(event, people, { kind: 'move', newStart: r.start });
+    const at = hm(r.start);
+    return { ok: true, told, message: `Moved ${event.title} to ${dayWord(dateKey(new Date(r.start)))} at ${at}.${r.googleError ? ` (Google: ${r.googleError})` : ''}${told}` };
   }
   if (p.action === 'shorten' && p.newEnd) {
     db.prepare('UPDATE events SET end = ? WHERE id = ?').run(p.newEnd, event.id);
     const row = db.prepare('SELECT calendar_id FROM events WHERE id = ?').get(event.id) as { calendar_id: string | null };
     if (row.calendar_id && isGoogleConnected()) await updateEventTimesOnGoogle(row.calendar_id, event.start, p.newEnd).catch(() => undefined);
     await runAutopilot();
-    return { ok: true, message: `Shortened ${event.title}.` };
+    const told = tellPeople(event, people, { kind: 'shorten', newEnd: p.newEnd });
+    return { ok: true, told, message: `Shortened ${event.title}.${told}` };
   }
   if (p.action === 'cancel') {
     await parkEvent(event, 'Cancelled to protect your energy');
     await runAutopilot();
-    return { ok: true, message: `Cancelled ${event.title}. It's parked: say "bring back ${event.title.toLowerCase()}" when you feel up to it.` };
+    const told = tellPeople(event, people, { kind: 'cancel' });
+    return { ok: true, told, message: `Cancelled ${event.title}. It's parked, so you can bring it back later.${told}` };
   }
   return { ok: false, message: 'Unknown change.' };
 }
@@ -309,7 +356,12 @@ export async function restoreParked(id: number, date?: string): Promise<{ ok: bo
     if (!best) return { ok: false, message: `No day this week has room for ${p.title} without draining you. I'll keep it parked.` };
     start = best.start;
   }
-  const end = new Date(new Date(start).getTime() + p.duration_min * 60_000).toISOString();
+  let end = new Date(new Date(start).getTime() + p.duration_min * 60_000).toISOString();
+  if (findOverlap(start, end)) {
+    const slot = nextFreeSlot(start, end);
+    if (!slot) return { ok: false, message: `${dayWord(dateKey(new Date(start)))} is full at that time, so ${p.title} stays parked.` };
+    ({ start, end } = slot);
+  }
   const { row } = await createEventRecord({
     title: p.title,
     start,
@@ -321,13 +373,17 @@ export async function restoreParked(id: number, date?: string): Promise<{ ok: bo
   });
   db.prepare('DELETE FROM parked_plans WHERE id = ?').run(id);
   await runAutopilot();
-  return { ok: true, message: `${p.title} is back on ${dayWord(dateKey(new Date(start)))}.`, eventId: row.id };
+  const at = hm(start);
+  const people = peopleOf(row.id);
+  const told = people.length ? tellPeople(row, people, { kind: 'move', newStart: start }) : '';
+  return { ok: true, message: `${p.title} is back on ${dayWord(dateKey(new Date(start)))} at ${at}.${told}`, eventId: row.id };
 }
 
 // ---- automatic fixing ---------------------------------------------------------------------
 // With "Fix overbooked days for me" on, the app moves or shortens plans that are only yours
-// (no other invitees, not mandatory) by itself and tells you, with an Undo. Cancelling is
-// never automatic: those stay a suggestion you confirm. An undone change is not retried.
+// (nobody else on them, not mandatory, not work or uni) by itself and tells you, with an
+// Undo. Cancelling, and anything with people, is one tap from you. An undone change is not
+// retried.
 
 function skipList(): number[] {
   const row = db.prepare("SELECT value FROM app_settings WHERE key = 'autofix_skip'").get() as { value: string } | undefined;
@@ -345,8 +401,16 @@ function addToSkip(eventId: number): void {
 
 let autoFixRunning = false;
 
-/** Applies the safe fixes (move / shorten your own plans). Returns what it did. */
-export async function autoFixWeek(opts: { onlyDates?: string[] } = {}): Promise<string[]> {
+export interface AutoFixed {
+  message: string;
+  eventId: number;
+  /** Where it was, for Undo. */
+  start: string;
+  end: string;
+}
+
+/** Applies the safe fixes (move / shorten your own plans) and tells you. Returns what it did. */
+export async function autoFixWeek(opts: { onlyDates?: string[] } = {}): Promise<AutoFixed[]> {
   const settings = getAutopilotSettings();
   if (!settings.enabled || !settings.autoFix || autoFixRunning) return [];
   autoFixRunning = true;
@@ -354,9 +418,9 @@ export async function autoFixWeek(opts: { onlyDates?: string[] } = {}): Promise<
     // Leave alone what you undid, and anything added in the last hour (you just chose it).
     const recent = (db.prepare("SELECT id FROM events WHERE created_at >= datetime('now', '-60 minutes')").all() as { id: number }[]).map((r) => r.id);
     const plan = planFixes({ onlyDates: opts.onlyDates, maxChanges: 3, exclude: [...skipList(), ...recent], noCancel: true });
-    const done: string[] = [];
+    const done: AutoFixed[] = [];
     for (const p of plan.proposals) {
-      if (!p.canApply || p.action === 'cancel') continue;
+      if (!p.canApply || p.action === 'cancel' || p.people.length) continue;
       const before = db.prepare('SELECT start, end, title FROM events WHERE id = ?').get(p.eventId) as { start: string; end: string; title: string } | undefined;
       if (!before) continue;
       const r = await applyFix(p);
@@ -368,7 +432,7 @@ export async function autoFixWeek(opts: { onlyDates?: string[] } = {}): Promise<
         dedupeKey: `autofix-${p.eventId}-${p.action}-${p.newStart ?? p.newEnd ?? ''}`,
         action: { type: 'undo', eventId: p.eventId, start: before.start, end: before.end },
       });
-      done.push(r.message);
+      done.push({ message: r.message, eventId: p.eventId, start: before.start, end: before.end });
     }
     return done;
   } finally {

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Icon } from '../components/Icon';
 import { WellnessConnect } from '../components/WellnessConnect';
 import { SiriConnect } from '../components/SiriConnect';
+import { BodySettings } from '../components/BodySettings';
+import { PhoneAppConnect } from '../components/PhoneAppConnect';
 import { api, type AutopilotSettings, type Routine, type SocialPreferences } from '../api';
 import { AddRoutineModal } from '../components/AddRoutineModal';
 
@@ -137,6 +139,16 @@ export function Settings() {
           {autopilotMsg && <div className="mt-2 text-xs text-green-600 dark:text-green-400">{autopilotMsg}</div>}
         </section>
       )}
+
+      <BodySettings prefs={prefs} onSave={save} />
+
+      <details className="card group">
+        <summary className="flex cursor-pointer list-none items-center justify-between">
+          <span className="label flex items-center gap-1.5"><Icon name="smartphone" size={16} /> Phone app</span>
+          <Icon name="expand_more" className="text-neutral-400 transition group-open:rotate-180" />
+        </summary>
+        <div className="mt-4"><PhoneAppConnect /></div>
+      </details>
 
       <details className="card group">
         <summary className="flex cursor-pointer list-none items-center justify-between">

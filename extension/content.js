@@ -401,19 +401,101 @@ function parseMessages(doc, lang, now = Date.now(), ctx = {}) {
 const INVITE_RE =
   /\b(hang ?out|hang|meet( ?up)?|grab (a )?(coffee|drinks?|food|lunch|dinner|bite)|coffee|drinks?|dinner|lunch|brunch|come over|come with|join (us|me)|party|wanna|want to|down (for|to)|let'?s (go|do|get|meet|hang)|are (you|u) free|(you|u) free|plans (tonight|tomorrow|this))\b/i;
 const INVITE_NOT_RE = /\b(can'?t (make it|come)|rain ?check|next time|cancel)\b/i;
+const isInviteText = (t) => Boolean(t) && t.length <= 400 && INVITE_RE.test(t) && !INVITE_NOT_RE.test(t);
+const minuteOf = (ts) => Math.floor(ts / 60_000);
 
-/** The newest invite they sent that you haven't answered yet (no message from you after it),
- * from the last 24 hours. Only this one message is ever sent to the local server. */
-function findPendingInvite(msgs, now = Date.now()) {
-  for (let i = msgs.length - 1; i >= 0; i--) {
+/** Every invite they sent since your last message (last 24 hours, at most 5), oldest first:
+ * "wanna hang later today?", "like 9pm?", "or Sunday at 3?" are answered together. Only these
+ * messages are ever sent to the local server. */
+function findPendingInvites(msgs, now = Date.now()) {
+  const found = [];
+  for (let i = msgs.length - 1; i >= 0 && found.length < 5; i--) {
     const m = msgs[i];
-    if (m.direction === 'out') return null; // you already replied
-    if (now - m.ts > 24 * 3_600_000) return null;
-    if (INVITE_RE.test(m.text) && !INVITE_NOT_RE.test(m.text) && m.text.length <= 400) {
-      return { text: m.text, ts: m.ts, key: `${m.ts}:${m.text.slice(0, 40)}` };
-    }
+    if (m.direction === 'out') break; // you replied after these
+    if (now - m.ts > 24 * 3_600_000) break;
+    if (isInviteText(m.text)) found.unshift({ text: m.text, ts: m.ts });
   }
-  return null;
+  return found;
+}
+
+/** The newest of them, or null. */
+function findPendingInvite(msgs, now = Date.now()) {
+  const all = findPendingInvites(msgs, now);
+  return all.length ? all[all.length - 1] : null;
+}
+
+/** One message's identity: chat, minute and the start of its text. Several messages can
+ * arrive in the same minute; the open chat and the chat-list preview give the same key. */
+function inviteKey(chatName, m) {
+  return `${chatName}|${minuteOf(m.ts)}|${(m.text || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').slice(0, 24)}`;
+}
+
+/** Did you write anything in this chat since `ts` (same minute or later)? */
+function youRepliedSince(msgs, ts) {
+  return msgs.some((m) => m.direction === 'out' && minuteOf(m.ts) >= minuteOf(ts));
+}
+
+/** A chat-list time: "19:42", "7:42 PM", "7.42 p.m." means today at that time. Anything
+ * else ("Yesterday", a date) is older, and null. */
+function parseListTime(text, now = Date.now()) {
+  const m = /^(\d{1,2})[:.](\d{2})\s*(?:([AaPp])\.?\s?[Mm]\.?)?$/.exec((text || '').trim());
+  if (!m) return null;
+  let h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  if (m[3]) {
+    const pm = /p/i.test(m[3]);
+    if (h > 12) return null;
+    h = h === 12 ? (pm ? 12 : 0) : pm ? h + 12 : h;
+  }
+  const d = new Date(now);
+  d.setHours(h, min, 0, 0);
+  return d.getTime() > now + 5 * 60_000 ? null : d.getTime();
+}
+
+const UNREAD_RE = /unread|palexuar|непрочит|ungelesen|non lu|no le[ií]d|não lid|non lett|ongelezen|okunmam/i;
+
+/** The chat list on the left as plain data: name, last-message preview and its time, and
+ * whether it's unread, a group, or your own message. Best effort: WhatsApp changes its markup,
+ * and the open chat is always read in full anyway. */
+function readChatList(doc, now = Date.now()) {
+  const pane = doc.querySelector('#pane-side');
+  if (!pane) return [];
+  const rows = [];
+  const seen = new Set();
+  for (const row of pane.querySelectorAll('[role="listitem"], [role="row"]')) {
+    const titled = [...row.querySelectorAll('span[title]')];
+    const name = ((titled[0] && titled[0].getAttribute('title')) || '').trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const leaves = [...row.querySelectorAll('span, div')]
+      .filter((el) => !el.children || el.children.length === 0)
+      .map((el) => (el.textContent || '').trim())
+      .filter(Boolean);
+    const timeText = leaves.find((t) => parseListTime(t, now) !== null) || null;
+    const fromTitle = titled.slice(1).map((el) => (el.getAttribute('title') || '').trim()).filter((t) => t && t !== name);
+    const preview =
+      fromTitle[fromTitle.length - 1] ||
+      leaves.filter((t) => t !== name && t !== timeText && !/^\d{1,3}$/.test(t)).sort((a, b) => b.length - a.length)[0] ||
+      '';
+    const labels = [...row.querySelectorAll('[aria-label]')].map((el) => el.getAttribute('aria-label') || '');
+    rows.push({
+      name,
+      preview,
+      ts: timeText ? parseListTime(timeText, now) : null,
+      unread: labels.some((l) => /\d/.test(l) && UNREAD_RE.test(l)) || leaves.some((t) => /^\d{1,3}$/.test(t)),
+      group: Boolean(row.querySelector('[data-icon*="group"], [data-icon*="community"]')) || leaves.includes(':'),
+      outgoing: Boolean(row.querySelector('[data-icon*="check"], [data-icon*="msg-time"], [data-icon^="status-"]')),
+    });
+  }
+  return rows;
+}
+
+/** Unread 1:1 chats whose newest message (from them, today) is an invite. */
+function listInvites(rows, now = Date.now()) {
+  return rows
+    .filter((r) => r.unread && !r.group && !r.outgoing && r.ts !== null && now - r.ts < 12 * 3_600_000 && isInviteText(r.preview))
+    .map((r) => ({ chatName: r.name, text: r.preview, ts: r.ts, key: inviteKey(r.name, { ts: r.ts, text: r.preview }) }));
 }
 
 /** Page structure only (counts and attribute names, never message text), to paste when
@@ -523,6 +605,7 @@ function startContentScript() {
   }
 
   function scan() {
+    checkListInvites();
     const chat = getOpenChatName(document);
     if (!chat) {
       reportDebug({ chatName: null, note: 'No open chat found. Open a conversation (or WhatsApp changed its header markup).' });
@@ -544,7 +627,6 @@ function startContentScript() {
     if (isGroup) {
       // Profiles are per person; a group would blend everyone together.
       sessionByChat.delete(chat.name);
-      closeInviteCard();
       reportDebug({ chatName: chat.name, headerSelector: chat.selector, visibleMessages: messages.length, inCount: 0, outCount: 0, unparsedTimestamps: 0, totalCollected: 0, note: 'Group chat: skipped (profiles are built from 1:1 chats).' });
       return;
     }
@@ -559,6 +641,7 @@ function startContentScript() {
       unparsedTimestamps,
       totalCollected: state.messages.length,
       mode: parsed.mode,
+      chatList: listStats,
       diagnostics: messages.length === 0 ? domSummary(document) : null,
       note:
         messages.length === 0
@@ -572,37 +655,57 @@ function startContentScript() {
   }
 
 
-  // ---- invite helper -----------------------------------------------------------------
-  // When the open chat ends with an unanswered invite, ask Downtime whether that time is
-  // free. If it lands on recharge time or a day in the red, show a draft reply. Nothing is
-  // sent for you: "Put in chat" types it into the message box and you press Enter.
-  let inviteHelper = true;
+  // ---- reply helper for invites -------------------------------------------------------
+  // Someone asks to meet at a time Downtime protects (recharge time, or a day you're already
+  // drained): a card with a kind reply. "Send" types it into their chat and sends it. In
+  // "auto" mode it sends by itself after a countdown you can stop. Works for the open chat
+  // and for unread chats in the list (from the preview), with a desktop notification when
+  // WhatsApp isn't in front. Replies you send from the phone or web app go out from here too.
+  const AUTO_SEND_SECONDS = 30;
+  let inviteMode = 'ask'; // 'off' | 'ask' | 'auto'
   let handledInvites = [];
-  chrome.storage.local.get(['inviteHelper', 'handledInvites'], (d) => {
-    inviteHelper = d.inviteHelper !== false;
+  chrome.storage.local.get(['inviteMode', 'inviteHelper', 'handledInvites'], (d) => {
+    inviteMode = ['off', 'ask', 'auto'].includes(d.inviteMode) ? d.inviteMode : d.inviteHelper === false ? 'off' : 'ask';
     handledInvites = d.handledInvites || [];
   });
   chrome.storage.onChanged.addListener((c) => {
-    if (c.inviteHelper) inviteHelper = c.inviteHelper.newValue !== false;
+    if (!c.inviteMode) return;
+    inviteMode = c.inviteMode.newValue || 'ask';
+    if (inviteMode === 'off') for (const id of [...cards.keys()]) removeCard(id);
   });
-  const checkedInvites = new Set();
-  let inviteCard = null; // { host, chatName }
+
+  const checkedInvites = new Set(); // asked the server about these already (this page load)
+  const cards = new Map(); // invite id -> card
+  let lastUserInput = 0; // your own typing / clicking, to never pull you out of a chat
+  document.addEventListener('keydown', (e) => e.isTrusted && (lastUserInput = Date.now()), true);
+  document.addEventListener('mousedown', (e) => e.isTrusted && (lastUserInput = Date.now()), true);
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  // "Ana" for "Ana Petrova"; a phone-number chat ("+389 71…") keeps the whole number.
+  const displayName = (name) => (/^[+\d]/.test(name) ? name : name.split(' ')[0]);
+  const currentChat = () => (getOpenChatName(document) || {}).name || null;
+  async function waitFor(fn, ms) {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) {
+      const v = fn();
+      if (v) return v;
+    }
+    return null;
+  }
 
   const apiCall = (path, method, body) =>
     new Promise((resolve) =>
       chrome.runtime.sendMessage({ type: 'API', path, method, body }, (r) => resolve(chrome.runtime.lastError || !r || !r.ok ? null : r.data))
     );
+  const toBackground = (msg) => chrome.runtime.sendMessage(msg, () => void chrome.runtime.lastError);
 
-  function markHandled(key) {
-    handledInvites = [...handledInvites.filter((k) => k !== key), key].slice(-200);
+  /** You sent, dismissed or added it: none of the messages this card answered come back. */
+  function markHandled(card) {
+    handledInvites = [...handledInvites.filter((k) => !card.keys.includes(k)), ...card.keys].slice(-300);
     chrome.storage.local.set({ handledInvites });
   }
 
-  function closeInviteCard() {
-    if (inviteCard) inviteCard.host.remove();
-    inviteCard = null;
-  }
-
+  // -- typing and sending in WhatsApp --
   function composeBox() {
     return (
       document.querySelector('footer [contenteditable="true"]') ||
@@ -610,83 +713,336 @@ function startContentScript() {
       document.querySelector('#main [contenteditable="true"][data-tab]')
     );
   }
+  const boxText = () => ((composeBox() || {}).textContent || '').trim();
 
-  function putInChat(text) {
-    const box = composeBox();
-    if (box) {
-      box.focus();
-      document.execCommand('insertText', false, text);
-      if ((box.textContent || '').includes(text.slice(0, 12))) return 'typed';
-    }
-    navigator.clipboard.writeText(text).catch(() => undefined);
-    return 'copied';
+  function sendButton() {
+    const icon = document.querySelector(
+      '#main footer span[data-icon="send"], #main footer span[data-icon="wds-ic-send-filled"], #main span[data-icon="send"], #main span[data-icon="wds-ic-send-filled"]'
+    );
+    return (icon && icon.closest('button, [role="button"]')) || document.querySelector('#main footer button[aria-label="Send"]');
   }
 
-  function showInviteCard(chatName, invite, r) {
-    closeInviteCard();
+  function pressEnter(el) {
+    const init = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    el.dispatchEvent(new KeyboardEvent('keydown', init));
+    el.dispatchEvent(new KeyboardEvent('keyup', init));
+  }
+
+  function clickLikeAUser(el) {
+    const opts = { bubbles: true, cancelable: true, view: window };
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      el.dispatchEvent(t.startsWith('pointer') ? new PointerEvent(t, opts) : new MouseEvent(t, opts));
+    }
+  }
+
+  function chatInList(name) {
+    const pane = document.querySelector('#pane-side');
+    return pane ? [...pane.querySelectorAll('span[title]')].find((el) => el.getAttribute('title') === name) || null : null;
+  }
+
+  /** Opens a chat by its name: from the list, or through WhatsApp's search box. */
+  async function openChat(name) {
+    if (currentChat() === name) return true;
+    let item = chatInList(name);
+    const search = !item && document.querySelector('#side [contenteditable="true"], #side [role="textbox"]');
+    if (search) {
+      search.focus();
+      document.execCommand('selectAll', false);
+      document.execCommand('insertText', false, name);
+      item = await waitFor(() => chatInList(name), 4000);
+    }
+    if (!item) return false;
+    clickLikeAUser(item);
+    const ok = Boolean(await waitFor(() => currentChat() === name, 5000));
+    if (search) {
+      search.focus();
+      document.execCommand('selectAll', false);
+      document.execCommand('delete', false);
+    }
+    return ok;
+  }
+
+  /** Types `text` into the chat with `chatName` and sends it, unless you've written to them
+   * since `since` (then nothing is sent). One send at a time. */
+  let sendChain = Promise.resolve();
+  function sendReply(chatName, text, since) {
+    const run = sendChain.then(() => sendReplyNow(chatName, text, since));
+    sendChain = run.catch(() => undefined);
+    return run;
+  }
+
+  async function sendReplyNow(chatName, text, since) {
+    const first = displayName(chatName);
+    if (!(await openChat(chatName))) {
+      return { status: 'failed', message: `Couldn't find ${first}'s chat. Open it and press Send on the card.` };
+    }
+    await sleep(900); // let its messages render
+    try {
+      scan();
+    } catch {
+      /* the check below just has less to go on */
+    }
+    const state = sessionByChat.get(chatName);
+    if (since && state && youRepliedSince(state.messages, since)) {
+      return { status: 'skipped', message: `You already replied to ${first}, so nothing was sent.` };
+    }
+    const box = await waitFor(composeBox, 4000);
+    if (!box) return { status: 'failed', message: "Couldn't find WhatsApp's message box." };
+    if (boxText()) return { status: 'failed', message: `You have something typed to ${first} already, so I left it alone.` };
+    box.focus();
+    document.execCommand('insertText', false, text);
+    await sleep(300);
+    if (!boxText().includes(text.slice(0, 12).trim())) {
+      navigator.clipboard.writeText(text).catch(() => undefined);
+      return { status: 'failed', message: "Couldn't type into WhatsApp. If it's copied, paste it with Ctrl+V and press Enter." };
+    }
+    const button = sendButton();
+    if (button) button.click();
+    else pressEnter(composeBox() || box);
+    if (await waitFor(() => !boxText(), 2500)) return { status: 'sent', message: `Sent to ${first}.` };
+    pressEnter(composeBox() || box);
+    if (await waitFor(() => !boxText(), 2000)) return { status: 'sent', message: `Sent to ${first}.` };
+    return { status: 'typed', message: "It's in the message box but didn't go out: press Enter to send it." };
+  }
+
+  // -- the cards --
+  let stackEl = null;
+  function stack() {
+    if (stackEl && stackEl.isConnected) return stackEl;
     const host = document.createElement('div');
     host.style.cssText = 'position:fixed;right:24px;bottom:84px;z-index:2147483000;';
     document.documentElement.appendChild(host);
     const root = host.attachShadow({ mode: 'open' });
-    const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-    const clash = Boolean(r.conflict);
     root.innerHTML = `
       <style>
-        .c{width:320px;background:#171717;color:#f5f5f5;border-radius:16px;padding:14px;font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+        .stack{display:flex;flex-direction:column;gap:10px;align-items:flex-end}
+        .c{width:330px;background:#171717;color:#f5f5f5;border-radius:16px;padding:14px;font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.3)}
         .t{font-weight:600;margin-bottom:2px}.m{color:#a3a3a3;font-size:12px}
-        textarea{width:100%;box-sizing:border-box;margin:10px 0 8px;min-height:64px;border:0;border-radius:10px;padding:8px;background:#262626;color:#f5f5f5;font:inherit;resize:vertical}
+        textarea{width:100%;box-sizing:border-box;margin:10px 0 4px;min-height:64px;max-height:180px;field-sizing:content;border:0;border-radius:10px;padding:8px;background:#262626;color:#f5f5f5;font:inherit;resize:vertical}
         .row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
         button{border:0;border-radius:999px;padding:6px 12px;font:600 12px system-ui,sans-serif;cursor:pointer;background:#262626;color:#e5e5e5}
-        button.p{background:#f5f5f5;color:#171717}.x{margin-left:auto;background:transparent;color:#737373}
-        .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;margin-bottom:6px;background:${clash ? '#7f1d1d' : '#14532d'};color:${clash ? '#fecaca' : '#bbf7d0'}}
+        button.p{background:#f5f5f5;color:#171717}button:disabled{opacity:.5;cursor:default}
+        .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;margin-bottom:6px}
+        .bad{background:#7f1d1d;color:#fecaca}.ok{background:#14532d;color:#bbf7d0}
+        .status{min-height:0}.status a{color:#e5e5e5}
       </style>
-      <div class="c">
-        <div class="tag">${clash ? (r.conflict === 'recharge_time' ? 'Recharge time' : 'Low-energy day') : 'You’re free'}</div>
-        <div class="t">${esc(chatName.split(' ')[0])} asked to meet ${esc(r.when ? r.when.label : '')}</div>
-        <div class="m">${esc(r.explanation)}${r.predictedCost !== null ? ` It would cost about ${esc(Math.max(0, r.predictedCost))}%.` : ''}</div>
-        ${clash ? `<textarea>${esc(r.draft || '')}</textarea><div class="m">Nothing is sent until you press Enter in WhatsApp.</div>` : ''}
-        <div class="row">
-          ${clash ? '<button class="p" data-a="put">Put reply in chat</button><button data-a="go">Go anyway</button>' : '<button class="p" data-a="go">Add to calendar</button>'}
-          <button class="x" data-a="close">Dismiss</button>
-        </div>
-      </div>`;
-    const done = (msg) => {
-      root.querySelector('.c').innerHTML = `<div class="m" style="color:#e5e5e5">${esc(msg)}</div>`;
-      setTimeout(closeInviteCard, 6000);
-    };
-    root.querySelector('[data-a="close"]').onclick = () => {
-      markHandled(invite.key);
-      closeInviteCard();
-    };
-    const put = root.querySelector('[data-a="put"]');
-    if (put)
-      put.onclick = () => {
-        const how = putInChat(root.querySelector('textarea').value.trim());
-        markHandled(invite.key);
-        done(how === 'typed' ? 'It’s in the message box: check it and press Enter to send.' : 'Copied. Click the message box and press Ctrl+V, then Enter.');
-      };
-    root.querySelector('[data-a="go"]').onclick = async () => {
-      markHandled(invite.key);
-      const res = await apiCall('/invites/accept', 'POST', { personName: chatName, start: r.when.start, end: r.when.end });
-      done(res ? res.message : 'Couldn’t reach Downtime. Is the server running?');
-    };
-    inviteCard = { host, chatName };
+      <div class="stack"></div>`;
+    stackEl = root.querySelector('.stack');
+    return stackEl;
   }
 
-  async function checkInvites(chatName, messages) {
-    if (inviteCard && inviteCard.chatName !== chatName) closeInviteCard();
-    if (!inviteHelper) return;
-    const invite = findPendingInvite(messages);
-    if (!invite) {
-      if (inviteCard && inviteCard.chatName === chatName) closeInviteCard(); // you replied
+  function setStatus(card, html) {
+    const el = card.el.querySelector('.status');
+    if (el) el.innerHTML = html;
+  }
+  function setButtons(card, enabled) {
+    card.el.querySelectorAll('button').forEach((b) => (b.disabled = !enabled));
+  }
+
+  function removeCard(id) {
+    const card = cards.get(id);
+    if (!card) return;
+    clearTimeout(card.timer);
+    card.el.remove();
+    cards.delete(id);
+    toBackground({ type: 'INVITE_CLEAR', id });
+  }
+
+  /** Shows how it went for a few seconds; the card is already done (and out of `cards`). */
+  function finishCard(card, message) {
+    clearTimeout(card.timer);
+    cards.delete(card.id);
+    card.el.innerHTML = `<div class="m" style="color:#e5e5e5">${esc(message)}</div>`;
+    toBackground({ type: 'INVITE_CLEAR', id: card.id });
+    setTimeout(() => card.el.remove(), 6000);
+  }
+
+  function showCard(c) {
+    const r = c.r;
+    const clash = Boolean(r.conflict);
+    const asks = r.asks && r.asks.length > 1 ? r.asks.map((a) => a.label).join(' or ') : r.when.label;
+    const el = document.createElement('div');
+    el.className = 'c';
+    el.innerHTML = `
+      <div class="tag ${clash ? 'bad' : 'ok'}">${clash ? (r.conflict === 'recharge_time' ? 'Recharge time' : 'Low-energy day') : 'You’re free'}</div>
+      <div class="t">${esc(displayName(c.chatName))} asked to meet ${esc(asks)}</div>
+      <div class="m">${esc(r.explanation)}</div>
+      <textarea>${esc(r.draft || '')}</textarea>
+      <div class="m status"></div>
+      <div class="row">
+        ${
+          clash
+            ? '<button class="p" data-a="send">Send</button><button data-a="go">Go anyway</button>'
+            : '<button class="p" data-a="send">Send &amp; add to calendar</button><button data-a="go">Just add</button>'
+        }
+        <button data-a="later">Not now</button>
+      </div>`;
+    stack().appendChild(el);
+    const card = { ...c, el, clash, timer: null, left: AUTO_SEND_SECONDS, busy: false };
+    cards.set(c.id, card);
+
+    el.addEventListener('click', async (e) => {
+      const a = e.target.closest && e.target.closest('[data-a]');
+      if (!a || card.busy) return;
+      e.preventDefault();
+      if (a.dataset.a === 'send') doSend(card, false);
+      if (a.dataset.a === 'stop') stopCountdown(card);
+      if (a.dataset.a === 'later') {
+        markHandled(card);
+        removeCard(card.id);
+      }
+      if (a.dataset.a === 'go') {
+        card.busy = true;
+        markHandled(card);
+        finishCard(card, await addToCalendar(card));
+      }
+    });
+
+    // Only a "no" goes out by itself; saying yes to a plan always waits for you.
+    if (clash && inviteMode === 'auto') tickCountdown(card);
+    else setStatus(card, 'Nothing is sent until you press Send.');
+    if (document.hidden || !document.hasFocus()) {
+      toBackground({
+        type: 'INVITE_NOTIFY',
+        id: card.id,
+        title: `${displayName(card.chatName)} asked to meet ${asks}`,
+        message: `${r.explanation} Reply: “${r.draft}”`,
+        auto: clash && inviteMode === 'auto',
+        free: !clash,
+      });
+    }
+  }
+
+  async function addToCalendar(card) {
+    const res = await apiCall('/invites/accept', 'POST', { personName: card.chatName, start: card.r.when.start, end: card.r.when.end });
+    return res ? res.message : 'Couldn’t reach Downtime. Is the server running?';
+  }
+
+  function tickCountdown(card) {
+    if (!cards.has(card.id) || card.busy) return;
+    const editing = card.el.matches(':hover') || card.el.getRootNode().activeElement === card.el.querySelector('textarea');
+    if (!editing) card.left -= 1;
+    if (card.left <= 0) return doSend(card, true);
+    setStatus(card, `Sending by itself in ${card.left}s${editing ? ' (paused while you’re here)' : ''} · <a href="#" data-a="stop">Don’t send</a>`);
+    card.timer = setTimeout(() => tickCountdown(card), 1000);
+  }
+
+  function stopCountdown(card) {
+    clearTimeout(card.timer);
+    card.timer = null;
+    setStatus(card, 'Won’t send by itself. Press Send when you want to.');
+  }
+
+  async function doSend(card, auto) {
+    if (card.busy) return;
+    clearTimeout(card.timer);
+    const text = ((card.el.querySelector('textarea') || {}).value || '').trim();
+    if (!text) return setStatus(card, 'Write a reply first.');
+    // Sending by itself never pulls you out of a chat you're in the middle of.
+    if (auto && currentChat() !== card.chatName && Date.now() - lastUserInput < 20_000) {
+      setStatus(card, 'Waiting until you’ve stopped typing… · <a href="#" data-a="stop">Don’t send</a>');
+      card.timer = setTimeout(() => doSend(card, true), 10_000);
       return;
     }
-    const id = `${chatName}|${invite.key}`;
-    if (handledInvites.includes(invite.key) || checkedInvites.has(id)) return;
-    checkedInvites.add(id);
-    const r = await apiCall('/invites/check', 'POST', { personName: chatName, text: invite.text, sentAt: new Date(invite.ts).toISOString(), key: id });
-    if (r && r.invite && r.when && getOpenChatName(document)?.name === chatName) showInviteCard(chatName, invite, r);
+    card.busy = true;
+    setButtons(card, false);
+    setStatus(card, 'Sending…');
+    const res = await sendReply(card.chatName, text, card.ts);
+    if (res.status === 'failed') {
+      card.busy = false;
+      setButtons(card, true);
+      setStatus(card, esc(res.message));
+      if (auto) toBackground({ type: 'INVITE_NOTIFY', id: card.id, title: `Didn't send to ${displayName(card.chatName)}`, message: res.message, auto: false });
+      return;
+    }
+    markHandled(card);
+    // You said yes: it goes in the calendar too (and the autopilot moves recharge time).
+    const added = !card.clash && res.status !== 'skipped' ? ` ${await addToCalendar(card)}` : '';
+    finishCard(card, res.message + added);
   }
+
+  // -- finding invites --
+  const cardFor = (chatName) => [...cards.values()].find((c) => c.chatName === chatName) || null;
+
+  /** One card per chat, answering every unanswered invite in it (oldest first). */
+  async function considerChat(chatName, invites, source) {
+    if (inviteMode === 'off') return;
+    const fresh = invites.filter((i) => !handledInvites.includes(i.key));
+    const existing = cardFor(chatName);
+    if (!fresh.length) return;
+    const sig = fresh.map((i) => i.key).join(',');
+    if (existing && (existing.busy || existing.sig === sig || (source === 'list' && fresh.every((i) => existing.keys.includes(i.key))))) return;
+    if (checkedInvites.has(sig)) return;
+    checkedInvites.add(sig);
+    const newest = fresh[fresh.length - 1];
+    const r = await apiCall('/invites/check', 'POST', {
+      personName: chatName,
+      messages: fresh.map((i) => ({ text: i.text, sentAt: new Date(i.ts).toISOString() })),
+      key: newest.key,
+    });
+    if (!r || !r.invite || !r.when || !r.draft || inviteMode === 'off') return;
+    const now = cardFor(chatName);
+    if (now && now.busy) return;
+    if (now) removeCard(now.id); // a newer message: this answer covers it too
+    showCard({ id: newest.key, sig, keys: fresh.map((i) => i.key), chatName, ts: newest.ts, r });
+  }
+
+  /** The open chat, read in full. */
+  function checkInvites(chatName, messages) {
+    if (inviteMode === 'off') return;
+    const card = cardFor(chatName);
+    if (card && !card.busy && youRepliedSince(messages, card.ts)) removeCard(card.id); // you answered yourself
+    const pending = findPendingInvites(messages).map((i) => ({ ...i, key: inviteKey(chatName, i) }));
+    if (pending.length) considerChat(chatName, pending, 'open');
+  }
+
+  /** Unread chats in the list, from their preview (every few seconds at most). */
+  let lastListCheck = 0;
+  let listStats = { rows: 0, invites: 0 };
+  function checkListInvites() {
+    if (inviteMode === 'off' || Date.now() - lastListCheck < 3000) return;
+    lastListCheck = Date.now();
+    const rows = readChatList(document);
+    const invites = listInvites(rows);
+    listStats = { rows: rows.length, invites: invites.length };
+    const open = currentChat();
+    for (const inv of invites) if (inv.chatName !== open) considerChat(inv.chatName, [inv], 'list');
+  }
+
+  // Buttons on the desktop notification (relayed by background.js).
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (!msg || msg.type !== 'INVITE_ACTION') return;
+    const card = cards.get(msg.id);
+    if (!card) return;
+    if (msg.action === 'send') doSend(card, false);
+    if (msg.action === 'stop') stopCountdown(card);
+    if (msg.action === 'dismiss') {
+      markHandled(card);
+      removeCard(card.id);
+    }
+  });
+
+  // Replies you chose to send from the phone or web app ("Send on WhatsApp").
+  let outboxBusy = false;
+  setInterval(async () => {
+    if (outboxBusy) return;
+    outboxBusy = true;
+    try {
+      for (const item of (await apiCall('/invites/outbox', 'GET')) || []) {
+        // Don't pull you out of a chat you're typing in on the computer: wait up to a minute.
+        for (let i = 0; i < 12 && currentChat() !== item.chatName && Date.now() - lastUserInput < 15_000; i++) await sleep(5000);
+        const res = await sendReply(item.chatName, item.text, Date.parse(item.since) || 0);
+        await apiCall(`/invites/outbox/${item.id}`, 'POST', { status: res.status === 'typed' ? 'failed' : res.status, message: res.message });
+        const card = cardFor(item.chatName);
+        if (card && res.status !== 'failed') {
+          markHandled(card);
+          removeCard(card.id);
+        }
+      }
+    } finally {
+      outboxBusy = false;
+    }
+  }, 5000);
 
   let scanTimeout = null;
   function scheduleScan() {
@@ -738,6 +1094,12 @@ if (typeof module !== 'undefined' && module.exports) {
     parseRows,
     parseDividerDate,
     findPendingInvite,
+    findPendingInvites,
+    inviteKey,
+    youRepliedSince,
+    parseListTime,
+    readChatList,
+    listInvites,
     domSummary,
     getOpenChatName,
     isMonthFirstLocale,

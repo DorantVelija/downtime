@@ -151,6 +151,14 @@ export interface DayExplanation {
     canChange: boolean;
   }[];
   blocks: { start: string; end: string; reason: string | null }[];
+  /** The day in three numbers: what plans take (net), what free time gives back. */
+  planEffect: number;
+  restEffect: number;
+  /** One short line: is the day fine, and if not, what would help. */
+  verdict: string;
+  /** Body / cycle effect on plans that day, if any. */
+  note: string | null;
+  /** Short spoken version, for the assistant. */
   why: string[];
 }
 
@@ -164,6 +172,8 @@ export function explainDay(date: string): DayExplanation | null {
   const startBattery = idx === 0 ? batteryNow : forecast[idx - 1].endOfDayBattery;
   const rate = (db.prepare('SELECT recovery_rate_per_hour AS r FROM users WHERE id = 1').get() as { r: number }).r;
 
+  // Body signals scale draining plans that day (the forecast does the same).
+  const mult = signals.dayAdjust?.drain?.[idx] ?? 1;
   const items = events
     .map((e, i) => ({ e, cost: simEvents[i].predictedCost }))
     .filter(({ e }) => dateKey(new Date(e.start)) === date)
@@ -172,7 +182,7 @@ export function explainDay(date: string): DayExplanation | null {
       title: e.title,
       start: e.start,
       end: e.end,
-      cost: Math.round(cost),
+      cost: Math.round(cost > 0 ? cost * mult : cost),
       explanation: predictEventCost(e, getAttendeeIds(e.id)).explanation,
       mandatory: Boolean(e.mandatory),
       routine: e.source === 'routine',
@@ -184,42 +194,37 @@ export function explainDay(date: string): DayExplanation | null {
     .all() as { start: string; end: string; reason: string | null }[]).filter((b) => dateKey(new Date(b.start)) === date);
 
   const drains = items.filter((x) => x.cost > 0).sort((a, b) => b.cost - a.cost);
-  const recharges = items.filter((x) => x.cost < 0);
-  const drainTotal = drains.reduce((s, x) => s + x.cost, 0);
   const recovery = Math.round(day.freeHours * rate);
   const label = dayWord(date);
+  const Label = label.charAt(0).toUpperCase() + label.slice(1);
 
-  const why: string[] = [];
-  why.push(
-    idx === 0
-      ? `You start at ${startBattery}% right now${signals.reasons.length ? ` (${signals.reasons.join('; ')})` : ''}.`
-      : `You start ${label} at about ${startBattery}%, carried over from ${dayWord(forecast[idx - 1].date)}.`
-  );
-  if (drains.length) {
-    const top = drains.slice(0, 3).map((x) => `${x.title} (${x.cost}%${x.mandatory ? ', mandatory' : ''})`);
-    why.push(`${drains.length} thing${drains.length === 1 ? ' drains' : 's drain'} about ${drainTotal}%: ${top.join(', ')}.`);
-  } else {
-    why.push('Nothing on the calendar drains you.');
-  }
-  const mult = signals.dayAdjust?.drain?.[idx] ?? 1;
-  if (mult !== 1 && drains.length) {
-    const cause = idx === 0 ? 'your body signals today' : (signals.body.find((b) => b.key === 'cycle') ? 'where you are in your cycle' : 'your body signals');
-    why.push(`Plans hit ${mult > 1 ? `${Math.round((mult - 1) * 100)}% harder` : `${Math.round((1 - mult) * 100)}% softer`} than usual because of ${cause}.`);
-  }
-  if (recharges.length) why.push(`Recharging: ${recharges.map((x) => `${x.title} (+${-x.cost}%)`).join(', ')}.`);
-  why.push(`${day.freeHours}h of free time gives back about ${recovery}% (the battery can't go above 100%).`);
-  if (blocks.length) why.push(`${blocks.length} recharge block${blocks.length === 1 ? '' : 's'} protected.`);
-  if (day.mandatoryHours >= 4) why.push(`${day.mandatoryHours}h of mandatory commitments lowers willingness for extra plans, even if time is free.`);
-  if (day.overbooked) {
-    const optional = drains.find((x) => x.canChange);
-    why.push(
-      optional
-        ? `It ends in the red. The biggest optional drain is ${optional.title}; "Fix my week" can show what moving or cancelling it would do.`
-        : 'It ends in the red, but everything that day is mandatory: protect the evening and get good sleep.'
-    );
-  } else {
-    why.push(`It should end around ${day.endOfDayBattery}%, which is fine.`);
-  }
+  // Start + plans + rest = end. The battery stops at 100%, so on a light day free time only
+  // "counts" up to the top; shown that way so the numbers add up.
+  const planEffect = -items.reduce((sum, x) => sum + x.cost, 0);
+  const restEffect = day.endOfDayBattery >= 100 ? Math.max(0, day.endOfDayBattery - startBattery - planEffect) : recovery;
+
+  const note =
+    mult !== 1 && drains.length
+      ? `Plans hit ${mult > 1 ? `${Math.round((mult - 1) * 100)}% harder` : `${Math.round((1 - mult) * 100)}% softer`} ${
+          idx === 0 ? 'today (body signals)' : signals.body.find((b) => b.key === 'cycle') ? '(cycle)' : '(body signals)'
+        }.`
+      : null;
+
+  const optional = drains.find((x) => x.canChange);
+  const verdict = day.overbooked
+    ? optional
+      ? `Ends low. ${optional.title} is the biggest drain you could change.`
+      : 'Ends low, and it’s all must-dos. Keep the evening quiet.'
+    : day.willingness.label === 'Low'
+      ? 'Battery is okay, but you probably won’t want more plans.'
+      : day.endOfDayBattery >= 60
+        ? 'Ends with plenty left. Room for plans.'
+        : 'Ends okay. Keep it light.';
+
+  const why: string[] = [`${Label} goes from ${startBattery}% to about ${day.endOfDayBattery}%.`];
+  why.push(drains.length ? `Biggest drain: ${drains[0].title} (${drains[0].cost}%).` : 'Nothing on the calendar drains you.');
+  if (note) why.push(note);
+  why.push(verdict);
 
   return {
     date,
@@ -233,6 +238,10 @@ export function explainDay(date: string): DayExplanation | null {
     recoveryFromFreeTime: recovery,
     items,
     blocks,
+    planEffect,
+    restEffect,
+    verdict,
+    note,
     why,
   };
 }

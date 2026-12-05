@@ -41,9 +41,24 @@ without you lifting a finger.
 Everything runs locally against SQLite. Three external services are optional and the app
 works with zero keys if you skip them:
 
-- **Google Calendar** — read-only sync of your real events, auto-refreshed every 15 minutes
-  by a cron job, same cadence the original spec gave n8n. Without it, you're working from
-  seeded data plus whatever you add with "+ Add event".
+- **Google Calendar** — sync of your real events, auto-refreshed every 15 minutes by a cron
+  job, same cadence the original spec gave n8n. Without it, you're working from seeded data
+  plus whatever you add with "+ Add event". Each sync also adds the plans that are in the app
+  but not on Google yet (from today on; not routines or sleep), with "With Ana" in the
+  description: Google gets no attendees, so nobody is emailed an invite. Plans made in the app
+  keep their people through syncs (only Google's own events take attendees from Google). If
+  you move one of your plans with someone in Google Calendar, you get "You moved X. Tell
+  Ana?" with the message ready; it's only sent when you press Send
+  (`server/src/calendar/sync.ts`).
+- **Deleting a plan tells people from your chats**: delete an upcoming plan (in the app, on
+  the phone, or in Google Calendar) and anyone on it from the People tab's "From chats" gets a
+  WhatsApp message right away ("Hey! I'm really sorry, but I need to cancel our plans
+  tomorrow. Can we find another time soon?"). The "Delete?" question says who. It's sent from
+  WhatsApp Web on your computer; if that isn't open, it waits until it is (not past the plan's
+  time or midnight) and a notification offers "Don't send" / "Copy instead". Deleting in
+  Google Calendar counts only if Google says *you* deleted it in the last 30 minutes; older
+  deletions ask first, and someone else cancelling their meeting tells nobody. Past plans
+  never message anyone.
 - **ElevenLabs** — in-browser voice conversation for post-event check-ins (talk instead of
   tapping stars). Without a key, use the regular tap-to-rate flow.
 - **Anthropic/OpenAI** — real LLM labelling of event descriptions and WhatsApp personality
@@ -73,20 +88,31 @@ The loop is **sync → predict → protect → nudge → learn**, with no button
     switch, the threshold slider, red-day protection and Google push.
 - **Post-event nudges** are stored as notifications (deduped, so a restart doesn't repeat them).
   The app shows them as toasts plus desktop notifications, with **Rate now** / **Check in by voice**.
-- **Voice commands** (the 🎙️ button, bottom-right on every tab). It works with zero keys
-  (browser speech recognition plus spoken replies). Examples: "how's my battery", "what does my
-  week look like", "add dinner with Ana Friday at 7", "should I go to the party Saturday?",
-  "block 2 hours after the offsite", "remove the buffer on Thursday", "cancel lunch tomorrow"
-  (asks for a spoken yes), "the dinner was fun but draining" (logs a rating), "turn off autopilot".
+- **Voice commands** (the 🎙️ button, bottom-right on every tab). Browser speech recognition,
+  and replies spoken in an ElevenLabs voice when `ELEVENLABS_API_KEY` is set (the browser's own
+  voice without it, so it still works with zero keys). Examples: "how's my battery", "what are my
+  plans this week", "what do I have on December 26", "am I free Friday at 7", "add dinner with Ana
+  on December 26 at 7" (dates like "dec 26th", "26/12", "the 3rd" and "in 2 weeks" work too),
+  "should I go to the party Saturday?", "block 2 hours after the offsite", "remove the buffer on
+  Thursday", "cancel lunch with Ana" or "cancel my plans on Friday" (asks for a spoken yes; the
+  plan is parked and the people on it get a message), "the dinner was fun but draining" (logs a
+  rating), "turn off autopilot". If a new plan would overlap another one, it offers the nearest
+  free time ("…or say 'add it anyway'").
   The logic lives in `server/src/assistant/commands.ts` (`POST /api/voice/command`).
+- **No overlaps**: adding a plan (form, phone, voice) or moving one checks for something else at
+  that time and offers the nearest free time, or "Add anyway" (`server/src/events/overlap.ts`).
+  A WhatsApp invite for a time you already have plans answers "I already have plans then".
+- **Telling people**: when a plan with someone is moved, shortened or cancelled (Fix my week,
+  voice, bringing a parked plan back), each person gets a short WhatsApp message ("Hey Ana! Quick
+  heads-up: I need to move our dinner from Friday to Saturday at 7 PM. Does that still work for
+  you?"), sent from WhatsApp Web on your computer by the extension. If WhatsApp Web isn't open,
+  the message waits in your notifications with Copy / Send (`server/src/assistant/tellPeople.ts`).
   For a hands-free ElevenLabs conversation instead, run `npm run create-assistant` in `server/`
   and put the printed `ELEVENLABS_ASSISTANT_AGENT_ID` in `.env`. The agent calls the same
   endpoint through its `app_command` client tool.
 - **Energy signals** (`server/src/wellbeing.ts`) adjust the calendar-model battery and
   willingness. The Week tab says why the number moved.
   - **Self-report:** tap an emoji on the Week tab, or say "I'm exhausted".
-  - **Scrolling:** opt-in minutes on social/video sites from the extension, with late-night
-    scrolling counting extra.
   - **Messaging fatigue:** replying slower than your own usual across WhatsApp chats.
 - **People from messages**: people you text eagerly or avoid show up as chargers or drainers,
   and change predictions for plans with them, even before any event with them is logged.
@@ -96,14 +122,17 @@ The loop is **sync → predict → protect → nudge → learn**, with no button
 - **Briefings and rebalancing**: there's a morning briefing at 08:00 (read aloud if the app is
   open), and a 21:00 heads-up if tomorrow is red. When a day is overbooked, the app suggests
   moving your heaviest optional plan to a lighter day, with a one-tap **Do it**. By voice: "brief me",
-  "fix my week", "move dinner with Ana to Saturday". Meetings with other invitees are never
-  moved on your side.
+  "fix my week", "move dinner with Ana to Saturday" (Ana gets a message about it).
 - **Fix my week** (`server/src/assistant/fixWeek.ts`) re-simulates the whole week for every
   option. It shortens, moves or cancels optional plans, and picks the gentlest set that gets red
   days above 40%. Each option shows its impact day by day, including the carry-over to later
-  days. Mandatory plans and routines are never touched. Meetings with other invitees appear as
-  advice only. Nothing is applied without a yes. A cancelled plan is *parked*, not deleted.
-  It runs every 2h by itself and is offered as a notification ("Review changes").
+  days. Mandatory plans and routines are never touched. Every change asks for your yes first
+  ("Cancel & tell Ana…" → "Sure?"), showing the exact WhatsApp message the people on the plan
+  will get; then it's made and the message is sent. Safe changes (your own plans
+  with nobody else on them, not work or uni) are made by themselves when "Fix overbooked days for
+  me" is on, and you're told, with an Undo. Only Google meetings with invitees the app can't
+  message stay advice. A cancelled plan is *parked*, not deleted. It runs every 2h by itself and
+  is offered as a notification ("Review changes").
 - **Tap a forecast day** to see why it ends where it does: starting battery, each drain and
   recharge with its explanation, recovery from free time, and willingness. By voice: "why is
   Thursday red".
@@ -174,8 +203,8 @@ One extension (`extension/`), loaded once via `chrome://extensions` → Develope
 **Load unpacked**:
 
 - **Google Calendar** (calendar.google.com): a floating Downtime panel with your battery,
-  7-day bars (tap one for why), **Fix my week** (each change shows its impact, tap twice to
-  apply), and a command box with a mic ("add dinner with Ana Friday at 7"; it reads the plan
+  7-day bars (tap one for why), **Fix my week** (each change shows its impact and asks before
+  it's applied), and a command box with a mic ("add dinner with Ana Friday at 7"; it reads the plan
   back, and you answer Yes/No). When you create, move or delete an event, it syncs within
   seconds, so the autopilot adds or moves recharge buffers right away. Events get a small
   "−45%" badge with the predicted drain.
@@ -187,16 +216,40 @@ One extension (`extension/`), loaded once via `chrome://extensions` → Develope
   and switch traits on or off.
 - **Popup**: the same panel plus WhatsApp status, Sync now and demo data.
 
-**Invite reply helper** (WhatsApp, on by default, switch in the popup): when the open chat
-ends with an unanswered "wanna hang Friday at 7?" that lands on recharge time or a drained day,
-a card drafts a kind reply with a better time. **Put reply in chat** types it into the message
-box; you send it with Enter (nothing is ever sent for you). **Go anyway** adds the plan and the
-autopilot moves the recharge time. Only that one message goes to the local server; it isn't stored.
+**Invite reply helper** (WhatsApp Web): when someone asks to meet ("wanna hang later today?",
+"today at 9pm?", "or Sunday at 3?"), a card on WhatsApp Web answers all their unanswered messages
+at once with a reply you can edit:
+- **Lands on recharge time or a drained day**: a kind no with a better time ("Hey! I'd love to,
+  but I've kept tonight and tomorrow afternoon free to rest. Could we do Monday afternoon
+  instead?"). **Send** opens their chat, types it and sends it. **Go anyway** adds the plan and
+  the autopilot moves the recharge time.
+- **You're free**: "Sure, I'd love to! See you Monday at 11 AM." **Send & add to calendar**
+  sends it and adds the plan; **Just add** only adds it.
+
+It works for the open chat and for unread chats in the list, and shows a desktop notification
+with the same buttons when WhatsApp isn't in front. In the popup choose **Ask me** (default:
+nothing goes out until you press Send), **Send by itself after 30 seconds** (only a "no", never a
+yes; **Don't send** stops it, and it never pulls you out of a chat you're typing in), or **Off**.
+The same reply shows in the web and phone apps: **Send on WhatsApp** / **Say yes on WhatsApp**
+sends it from WhatsApp Web on your computer, if it's open. It never sends if you've already
+answered them. Only those messages go to the local server, and they aren't stored. After updating
+the extension, press reload on it in `chrome://extensions` (it asks for notifications).
 
 **Body signals**: Week → battery card → tap the row of icons. Sleep, steps, resting heart rate /
 HRV, medication doses, cycle day and screen time each change where you start the day, how much
 plans drain you (e.g. "plans cost 20% more today"), and willingness for more plans. The cycle is
-projected over the week. Try **Demo: rough / normal / great** to see it, or ✕ to remove the demo data.
+projected over the week, and only used when **cycle tracking** is on (asked at sign-up with gender;
+change it in Settings → Body & health). Settings → Body & health → **Demo health data** (rough /
+normal / great) shows the effects; "Remove demo data" clears only the demo rows.
+
+**Phone app** (`mobile/`, Expo): the whole web app on your phone, plus phone extras.
+Covers Week, People, Log, Settings, the assistant with a real mic, Fix my week, rating, adding
+plans by voice, and onboarding. Extras: "How was it?" reminders after plans, the 08:00 check-in,
+and on Android a live battery notification. Install Expo Go, then `cd mobile && npm install && npm start`
+and scan the QR code. It connects to this server by itself on the same Wi-Fi; otherwise scan
+Settings → Phone app. See `mobile/README.md`, which also covers the Android APK. Chrome extensions
+don't run on phones, but the autopilot's recharge blocks still show up in the Google Calendar app
+because they're written to Google.
 
 **Less clicking**: Settings → Autopilot → "Fix overbooked days for me" (on by default) moves or
 shortens your own social plans when a day goes red, with an **Undo** (undone plans are never

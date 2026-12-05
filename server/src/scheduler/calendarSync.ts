@@ -9,8 +9,8 @@ export function startCalendarSyncScheduler(): void {
   cron.schedule('*/15 * * * *', async () => {
     if (isGoogleConnected()) {
       try {
-        const { synced, removed } = await syncGoogleCalendar(new Date(Date.now() - 30 * 86_400_000), new Date(Date.now() + 14 * 86_400_000));
-        console.log(`[calendar-sync] synced ${synced} events, removed ${removed} deleted on Google`);
+        const { synced, removed, pushed } = await syncGoogleCalendar(new Date(Date.now() - 30 * 86_400_000), new Date(Date.now() + 14 * 86_400_000));
+        console.log(`[calendar-sync] synced ${synced} events, removed ${removed} deleted on Google, added ${pushed} missing to Google`);
       } catch (err) {
         console.warn('[calendar-sync] failed:', err instanceof Error ? err.message : err);
       }

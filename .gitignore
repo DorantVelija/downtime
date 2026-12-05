@@ -7,3 +7,10 @@ dist/
 *.sqlite-shm
 .DS_Store
 *.log
+
+# Local pairing for the phone app (contains the LAN token)
+.pairing.json
+# Expo
+.expo/
+mobile/android/
+mobile/ios/

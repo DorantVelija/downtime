@@ -8,6 +8,14 @@ export const planRouter = Router();
 // GET /api/plan/fix-week — proposals with day-by-day impact. Read-only: nothing changes.
 planRouter.get('/fix-week', (_req, res) => res.json(planFixes()));
 
+// POST /api/plan/fix-week — what the Fix my week sheet calls: first the safe changes are made
+// (if "Fix overbooked days for me" is on; each one also leaves a notification with Undo),
+// then what's left is returned as one-tap proposals.
+planRouter.post('/fix-week', async (_req, res) => {
+  const done = await autoFixWeek().catch(() => []);
+  res.json({ ...planFixes(), done });
+});
+
 // POST /api/plan/apply { eventId, action, newStart?, newEnd? } — the user said yes to one proposal.
 planRouter.post('/apply', async (req, res) => {
   const body = req.body as { eventId: number; action: FixAction; newStart?: string; newEnd?: string };
@@ -45,5 +53,5 @@ planRouter.post('/undo', async (req, res) => {
 // POST /api/plan/auto-fix — run the automatic safe fixes now (also runs on its own).
 planRouter.post('/auto-fix', async (_req, res) => {
   const done = await autoFixWeek();
-  res.json({ done, plan: planFixes() });
+  res.json({ done: done.map((d) => d.message), plan: planFixes() });
 });

@@ -1,13 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Downtime",
-  "version": "0.3.0",
-  "description": "Downtime for Google Calendar (battery, Fix my week, voice, auto recharge buffers) and WhatsApp Web (builds a profile of each person from chat patterns; only numbers leave the browser).",
+  "version": "0.5.0",
+  "description": "Downtime for Google Calendar (battery, Fix my week, voice, auto recharge buffers) and WhatsApp Web (a profile of each person from chat patterns, and one-tap replies when someone asks to meet during your recharge time; only numbers leave the browser).",
   "permissions": [
     "storage",
-    "alarms",
-    "idle",
-    "tabs"
+    "notifications"
   ],
   "host_permissions": [
     "https://web.whatsapp.com/*",
@@ -40,6 +38,14 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Downtime"
+    "default_title": "Downtime",
+    "default_icon": {
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "icons": {
+    "48": "icon48.png",
+    "128": "icon128.png"
   }
 }

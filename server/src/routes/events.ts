@@ -8,6 +8,8 @@ import { deleteEventFromGoogle, deleteBlocksOnGoogleForEvent } from '../calendar
 import { kickAutopilot, runAutopilot } from '../autopilot/recovery.js';
 import { materializeRoutines, skipOccurrence } from '../routines/materialize.js';
 import { createEventRecord } from '../events/create.js';
+import { findOverlap, nextFreeSlot } from '../events/overlap.js';
+import { peopleOf, fromChats, tellPeople } from '../assistant/tellPeople.js';
 
 export const eventsRouter = Router();
 
@@ -27,10 +29,12 @@ interface EventWithPrediction extends EventRow {
 
 function attachPrediction(event: EventRow): EventWithPrediction {
   const attendeeIds = getAttendeeIds(event.id);
+  // `fromChats`: someone from your WhatsApp chats, who gets a message if you delete the plan.
+  const chatIds = new Set(fromChats(attendeeIds.length ? peopleOf(event.id) : []).map((p) => p.id));
   const attendees = attendeeIds.length
     ? (db
         .prepare(`SELECT id, display_name FROM people WHERE id IN (${attendeeIds.map(() => '?').join(',')})`)
-        .all(...attendeeIds) as { id: number; display_name: string }[])
+        .all(...attendeeIds) as { id: number; display_name: string }[]).map((p) => ({ ...p, fromChats: chatIds.has(p.id) }))
     : [];
   const prediction = predictEventCost(event, attendeeIds);
   const ratingRow = db.prepare('SELECT stars, battery_delta, tags, description FROM ratings WHERE event_id = ?').get(
@@ -92,10 +96,13 @@ eventsRouter.get('/:id', (req, res) => {
 
 // DELETE /api/events/:id — also removes it from Google Calendar if it was ever pushed/pulled there.
 eventsRouter.delete('/:id', async (req, res) => {
-  const row = db.prepare('SELECT calendar_id, routine_id FROM events WHERE id = ?').get(req.params.id) as
-    | { calendar_id: string | null; routine_id: number | null }
+  const row = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id) as
+    | (EventRow & { calendar_id: string | null; routine_id: number | null })
     | undefined;
   if (!row) return res.status(404).json({ error: 'not found' });
+  // People from your chats on a plan that hasn't happened yet hear that it's off, right away
+  // (read now: deleting the event removes who was on it).
+  const tell = new Date(row.start) > new Date() ? fromChats(peopleOf(row.id)) : [];
 
   // A routine occurrence ("this Monday's lecture") stays deleted instead of being re-created.
   if (row.routine_id) skipOccurrence(Number(req.params.id));
@@ -114,7 +121,8 @@ eventsRouter.delete('/:id', async (req, res) => {
   if (isGoogleConnected()) await deleteBlocksOnGoogleForEvent(Number(req.params.id));
   db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
   kickAutopilot();
-  res.json({ ok: true, googleDeleted, googleError });
+  const told = tellPeople(row, tell, { kind: 'cancel' }).trim();
+  res.json({ ok: true, googleDeleted, googleError, told: told || undefined });
 });
 
 // POST /api/events/:id/dismiss-prompt — "don't ask me about this one" (Log's Skip button)
@@ -151,7 +159,7 @@ eventsRouter.post('/voice-draft', async (req, res) => {
 
 // POST /api/events  — add an unplanned event manually
 eventsRouter.post('/', async (req, res) => {
-  const { title, start, end, activity_type, group_size, is_work, person_ids } = req.body as {
+  const { title, start, end, activity_type, group_size, is_work, person_ids, allow_overlap } = req.body as {
     title: string;
     start: string;
     end: string;
@@ -159,9 +167,15 @@ eventsRouter.post('/', async (req, res) => {
     group_size?: number;
     is_work?: boolean;
     person_ids?: number[];
+    /** You saw the clash and want it anyway. */
+    allow_overlap?: boolean;
   };
 
   if (!title || !start || !end) return res.status(400).json({ error: 'title, start and end are required' });
+  // Plans don't go on top of each other: answer with what's in the way and the nearest free
+  // time, and the form asks you (Move it / Add anyway).
+  const clash = allow_overlap ? null : findOverlap(start, end);
+  if (clash) return res.status(409).json({ error: 'overlap', clash, suggestion: nextFreeSlot(start, end) });
   const { row, googleSync } = await createEventRecord({ title, start, end, activity_type, group_size, is_work, person_ids });
   const payload = { ...attachPrediction(row), googleSync };
   await runAutopilot(); // so the response already reflects any buffer the autopilot adds

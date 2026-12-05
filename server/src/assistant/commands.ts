@@ -6,7 +6,10 @@
 // Destructive actions (deleting a real event) ask for a spoken "yes" first.
 import { db } from '../db/client.js';
 import { explainDay } from './planner.js';
-import { planFixes, applyFix, listParked, restoreParked } from './fixWeek.js';
+import { planFixes, applyFix, listParked, restoreParked, parkEvent } from './fixWeek.js';
+import { peopleOf, tellPeople, shortName, type Person } from './tellPeople.js';
+import { findOverlap, nextFreeSlot, clashText, hm } from '../events/overlap.js';
+import { joinAnd } from './invites.js';
 import { reactToEnergy } from './energyReactions.js';
 import { predictEventCost, getAttendeeIds, type EventRow } from '../scoring/costModel.js';
 import { computeWeek } from '../scoring/forecast.js';
@@ -35,7 +38,9 @@ export interface CommandResult {
   awaitingConfirmation?: boolean;
 }
 
-let pending: { describe: string; run: () => Promise<CommandResult>; expires: number } | null = null;
+/** Waiting for your "yes". `anyway` is the other answer when the question was "X overlaps,
+ * should I put it at Y instead?": "add it anyway" keeps the time you said. */
+let pending: { describe: string; run: () => Promise<CommandResult>; anyway?: () => Promise<CommandResult>; expires: number } | null = null;
 
 const STOPWORDS = new Set([
   'the', 'and', 'with', 'for', 'my', 'our', 'your', 'from', 'after', 'before', 'this', 'that', 'next', 'today', 'tomorrow',
@@ -65,11 +70,14 @@ function dayName(iso: string): string {
   tomorrow.setDate(today.getDate() + 1);
   if (d.toDateString() === today.toDateString()) return 'today';
   if (d.toDateString() === tomorrow.toDateString()) return 'tomorrow';
+  // Further out than this week: "Saturday, December 26".
+  if (d.getTime() - today.getTime() > 6 * 86_400_000 || d < today) return d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
   return d.toLocaleDateString(undefined, { weekday: 'long' });
 }
 
+/** "7 PM", "7:30 PM" (shorter to listen to). */
 function timeOf(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return hm(iso);
 }
 
 function durationWords(minutes: number): string {
@@ -111,7 +119,7 @@ function findEvent(text: string, candidates: EventRow[], allowDayOnly = true, mi
   return null;
 }
 
-function upcomingEvents(days = 14): EventRow[] {
+function upcomingEvents(days = 120): EventRow[] {
   return db
     .prepare("SELECT * FROM events WHERE end >= ? AND start <= ? AND source != 'routine' ORDER BY start ASC")
     .all(new Date().toISOString(), new Date(Date.now() + days * 86_400_000).toISOString()) as EventRow[];
@@ -140,9 +148,9 @@ function helpReply(): CommandResult {
     intent: 'help',
     changed: false,
     reply:
-      'You can say things like: "Brief me", "I\'m exhausted", "How\'s my battery?", "What does my week look like?", "Add dinner with Ana Friday at 7", "Move dinner to Saturday", "Fix my week", ' +
-      '"Should I go to the party on Saturday?", "Block 2 hours after the offsite", "Remove the buffer on Thursday", ' +
-      '"Cancel lunch tomorrow", "The dinner was fun but draining", or "Turn off autopilot".',
+      'You can say things like: "Brief me", "What are my plans this week?", "What do I have on December 26?", "Add dinner with Ana on December 26 at 7", ' +
+      '"Move dinner to Saturday", "Cancel lunch with Ana", "Cancel my plans on Friday", "Fix my week", "I\'m exhausted", "How\'s my battery?", ' +
+      '"Should I go to the party on Saturday?", "Block 2 hours after the offsite", "The dinner was fun but draining", or "Turn off autopilot".',
   };
 }
 
@@ -324,33 +332,177 @@ function shouldIGo(t: string): CommandResult {
   return { intent: 'should_i', changed: false, reply: cost < 0 ? `${label} should recharge you about ${pct(-cost)}. Go for it.` : `${label} looks like ${drainWords(cost)} of drain. ${verdict}` };
 }
 
+/** Removes one plan. "Cancel" parks it (it can come back) and texts the people on it; "delete"
+ * removes it for good (the people still hear about it). */
+async function removeOne(target: EventRow, park: boolean, people: Person[]): Promise<string> {
+  const row = db.prepare('SELECT calendar_id FROM events WHERE id = ?').get(target.id) as { calendar_id: string | null } | undefined;
+  if (!row) return `${target.title} is already gone.`;
+  if (park) {
+    await parkEvent(target, 'Cancelled by voice');
+  } else {
+    if (isGoogleConnected()) {
+      await deleteBlocksOnGoogleForEvent(target.id);
+      if (row.calendar_id && !row.calendar_id.startsWith('routine-')) await deleteEventFromGoogle(row.calendar_id).catch(() => undefined);
+    }
+    skipOccurrence(target.id);
+    db.prepare('DELETE FROM events WHERE id = ?').run(target.id);
+  }
+  return tellPeople(target, people, { kind: 'cancel' });
+}
+
 async function deleteEvent(t: string): Promise<CommandResult> {
+  const park = /^(cancel|call off|drop)\b/.test(t);
+  const verb = park ? 'Cancel' : 'Delete';
+  const day = parseDay(t, new Date());
+
+  // "Cancel my plans on Friday", "cancel everything tomorrow": every plan that day you can
+  // change (work, uni and other mandatory things stay).
+  if (day && /\b(all|everything|my plans|all my plans|plans|whole day|the day)\b/.test(t) && !/\bwith\b/.test(t)) {
+    const list = upcomingEvents().filter(
+      (e) => new Date(e.start).toDateString() === day.toDateString() && !e.mandatory && new Date(e.start) > new Date() && e.activity_type !== 'sleep'
+    );
+    if (list.length === 0) return { intent: 'delete_event', changed: false, reply: `You have nothing on ${dayName(day.toISOString())} I can cancel.` };
+    const who = [...new Set(list.flatMap((e) => peopleOf(e.id).map((p) => shortName(p.name))))];
+    pending = {
+      describe: `cancel your plans ${dayName(day.toISOString())}`,
+      expires: Date.now() + 2 * 60_000,
+      run: async () => {
+        const told: string[] = [];
+        for (const e of list) told.push(await removeOne(e, park, peopleOf(e.id)));
+        await runAutopilot();
+        return {
+          intent: 'delete_event',
+          changed: true,
+          reply: `Done: ${park ? 'cancelled' : 'deleted'} ${list.length} plan${list.length === 1 ? '' : 's'} ${dayName(day.toISOString())}.${told.join('')}`,
+        };
+      },
+    };
+    return {
+      intent: 'delete_event',
+      changed: false,
+      awaitingConfirmation: true,
+      reply: `${verb} ${list.length === 1 ? 'your plan' : `all ${list.length} plans`} ${dayName(day.toISOString())}: ${joinAnd(list.map((e) => `${e.title} at ${timeOf(e.start)}`))}?${
+        who.length ? ` I'll let ${joinAnd(who)} know.` : ''
+      } Say yes to confirm.`,
+    };
+  }
+
   const target = findEvent(t, upcomingEvents(), true, 2);
-  if (!target) return { intent: 'delete_event', changed: false, reply: "I couldn't tell which event you mean. Try including its name and day." };
+  if (!target) return { intent: 'delete_event', changed: false, reply: "I couldn't tell which plan you mean. Try its name and day, like \"cancel dinner with Ana on Friday\"." };
+  const people = peopleOf(target.id);
+  const names = people.map((p) => shortName(p.name));
 
   pending = {
-    describe: `delete ${target.title}`,
+    describe: `${park ? 'cancel' : 'delete'} ${target.title}`,
     expires: Date.now() + 2 * 60_000,
     run: async () => {
-      const row = db.prepare('SELECT calendar_id FROM events WHERE id = ?').get(target.id) as { calendar_id: string | null } | undefined;
-      if (!row) return { intent: 'delete_event', changed: false, reply: 'That event is already gone.' };
-      if (isGoogleConnected()) {
-        await deleteBlocksOnGoogleForEvent(target.id);
-        if (row.calendar_id && !row.calendar_id.startsWith('routine-')) {
-          await deleteEventFromGoogle(row.calendar_id).catch(() => undefined);
-        }
-      }
-      skipOccurrence(target.id);
-      db.prepare('DELETE FROM events WHERE id = ?').run(target.id);
+      const told = await removeOne(target, park, people);
       await runAutopilot();
-      return { intent: 'delete_event', changed: true, reply: `Deleted ${target.title}${isGoogleConnected() ? ', also from Google Calendar' : ''}.` };
+      const google = isGoogleConnected() ? ', also on Google Calendar' : '';
+      return {
+        intent: 'delete_event',
+        changed: true,
+        reply: park
+          ? `Cancelled ${target.title}${google}. It's parked: say "bring back ${target.title.toLowerCase()}" when you want it back.${told}`
+          : `Deleted ${target.title}${google}.${told}`,
+      };
     },
   };
   return {
     intent: 'delete_event',
     changed: false,
     awaitingConfirmation: true,
-    reply: `Delete ${target.title} ${dayName(target.start)} at ${timeOf(target.start)}? Say yes to confirm.`,
+    reply: `${verb} ${target.title} ${dayName(target.start)} at ${timeOf(target.start)}?${names.length ? ` I'll let ${joinAnd(names)} know.` : ''}${
+      target.mandatory ? " It's marked as a must-do." : ''
+    } Say yes to confirm.`,
+  };
+}
+
+// ---- overview: "what are my plans this week", "what do I have on December 26" ----------
+
+function plansBetween(from: Date, to: Date): EventRow[] {
+  return (db
+    .prepare("SELECT * FROM events WHERE end > ? AND start < ? AND source != 'routine' AND activity_type != 'sleep' ORDER BY start")
+    .all(from.toISOString(), to.toISOString()) as EventRow[]).filter(
+    (e) => new Date(e.end).getTime() - new Date(e.start).getTime() < 20 * 3_600_000 // not all-day entries
+  );
+}
+
+function plansCommand(t: string): CommandResult {
+  const now = new Date();
+  const startOf = (d: Date) => {
+    const x = new Date(d);
+    x.setHours(0, 0, 0, 0);
+    return x;
+  };
+  const addDays = (d: Date, n: number) => {
+    const x = new Date(d);
+    x.setDate(x.getDate() + n);
+    return x;
+  };
+
+  // "Am I free Friday at 7?"
+  if (/\bam i (free|busy|available)\b/.test(t) && /\bat \d|\b\d{1,2}(:\d{2})?\s*(am|pm)\b/.test(t)) {
+    const { start, end } = parseTimespan(t, now, {});
+    const clash = findOverlap(start.toISOString(), end.toISOString());
+    return {
+      intent: 'plans',
+      changed: false,
+      reply: clash
+        ? `No, you have ${clashText(clash)} ${dayName(clash.start)}.`
+        : `Yes, ${dayName(start.toISOString())} at ${timeOf(start.toISOString())} is free.`,
+    };
+  }
+
+  let from: Date;
+  let to: Date;
+  let label: string;
+  const day = parseDay(t, now);
+  if (/\bnext week\b/.test(t)) {
+    const monday = addDays(startOf(now), ((8 - now.getDay()) % 7) || 7);
+    from = monday;
+    to = addDays(monday, 7);
+    label = 'Next week';
+  } else if (/\bweekend\b/.test(t)) {
+    const sat = addDays(startOf(now), (6 - now.getDay() + 7) % 7);
+    from = now.getDay() === 0 ? startOf(now) : sat;
+    to = addDays(sat, 2);
+    label = 'This weekend';
+  } else if (day && !/\bweek\b/.test(t)) {
+    from = day.getTime() === startOf(now).getTime() ? now : day;
+    to = addDays(day, 1);
+    label = dayName(day.toISOString());
+    label = label.charAt(0).toUpperCase() + label.slice(1);
+  } else if (/\b(month|coming up|upcoming)\b/.test(t)) {
+    from = now;
+    to = addDays(startOf(now), 30);
+    label = 'The next 30 days';
+  } else {
+    from = now;
+    to = addDays(startOf(now), 7);
+    label = 'This week';
+  }
+
+  const list = plansBetween(from, to);
+  if (list.length === 0) return { intent: 'plans', changed: false, reply: `${label}: nothing planned. Your time is free.` };
+
+  // Grouped by day, short enough to listen to: "Saturday: dinner with Ana at 7 PM. Monday: …"
+  const byDay = new Map<string, EventRow[]>();
+  for (const e of list) {
+    const k = new Date(e.start).toDateString();
+    byDay.set(k, [...(byDay.get(k) ?? []), e]);
+  }
+  const single = byDay.size === 1 && day && !/\bweek/.test(t);
+  const parts = [...byDay.values()].map((events) => {
+    const items = events.map((e) => `${e.title} at ${timeOf(e.start)}`);
+    const d = dayName(events[0].start);
+    return single ? joinAnd(items) : `${d.charAt(0).toUpperCase() + d.slice(1)}: ${joinAnd(items)}`;
+  });
+  const count = `${list.length} plan${list.length === 1 ? '' : 's'}`;
+  return {
+    intent: 'plans',
+    changed: false,
+    reply: single ? `${label} you have ${parts[0]}.` : `${label}, ${count}. ${parts.join('. ')}.`,
   };
 }
 
@@ -444,15 +596,12 @@ async function addEvent(text: string): Promise<CommandResult> {
   const newText = newNames.length ? ` ${newNames.join(' and ')} ${newNames.length === 1 ? 'is' : 'are'} new; I'll add ${newNames.length === 1 ? 'them' : 'them'} to People.` : '';
   const bufferPlan = plannedBuffer ? ` I'll protect ${durationWords(plannedBuffer)} after it${personReason && cost < settings.costThreshold ? ' because of who is coming' : ''}.` : '';
 
-  pending = {
-    describe: `add ${title}`,
-    expires: Date.now() + 3 * 60_000,
-    run: async () => {
+  const create = (start: string, end: string) => async (): Promise<CommandResult> => {
       const personIds = resolveOrCreatePeople(draft.peopleMentioned, (n) => closestNameMatch(n, people));
       const { row, googleSync } = await createEventRecord({
         title,
-        start: draft.start,
-        end: draft.end,
+        start,
+        end,
         activity_type: draft.activityType,
         person_ids: personIds,
       });
@@ -462,12 +611,39 @@ async function addEvent(text: string): Promise<CommandResult> {
         ? ` Recharge time is blocked ${timeOf(block.start)} to ${timeOf(block.end)}.`
         : '';
       const isPast = new Date(row.end) < new Date();
+      const moved = start !== draft.start ? ` It's at ${timeOf(start)}.` : '';
       return {
         intent: 'add_event',
         changed: true,
-        reply: `Added${googleSync.pushed ? ', also on Google Calendar' : ''}.${bufferText}${isPast ? " Tell me how it went and I'll log it." : ''}`,
+        reply: `Added${googleSync.pushed ? ', also on Google Calendar' : ''}.${moved}${bufferText}${isPast ? " Tell me how it went and I'll log it." : ''}`,
       };
-    },
+  };
+
+  // Plans don't go on top of each other: offer the nearest free time instead.
+  const clash = findOverlap(draft.start, draft.end);
+  if (clash) {
+    const slot = nextFreeSlot(draft.start, draft.end);
+    pending = {
+      describe: `add ${title}`,
+      expires: Date.now() + 3 * 60_000,
+      run: slot ? create(slot.start, slot.end) : create(draft.start, draft.end),
+      anyway: create(draft.start, draft.end),
+    };
+    const when = `${dayName(draft.start)} at ${timeOf(draft.start)}`;
+    return {
+      intent: 'add_event',
+      changed: false,
+      awaitingConfirmation: true,
+      reply: slot
+        ? `${title} ${when} overlaps with ${clashText(clash)}. Should I put it at ${timeOf(slot.start)} instead? Or say "add it anyway".`
+        : `${title} ${when} overlaps with ${clashText(clash)}, and that day has no free time around it. Say "add it anyway", or tell me another day.`,
+    };
+  }
+
+  pending = {
+    describe: `add ${title}`,
+    expires: Date.now() + 3 * 60_000,
+    run: create(draft.start, draft.end),
   };
 
   return {
@@ -509,11 +685,14 @@ async function moveCommand(t: string): Promise<CommandResult> {
   const [what, where = ''] = t.replace(/^(move|reschedule|push|shift)\s+/, '').split(/\s+to\s+(?=\S)/);
   const target = findEvent(what, upcomingEvents(), false, 2);
   if (!target) return { intent: 'move', changed: false, reply: 'Which event should I move? Say its name, like "move dinner with Ana to Saturday".' };
-  if (!isMovable(target)) {
+  const people = peopleOf(target.id);
+  if (!isMovable(target) && people.length === 0) {
     return {
       intent: 'move',
       changed: false,
-      reply: `${target.title} has other people invited or is a routine, so reschedule it with them in Google Calendar; I'll pick up the change automatically.`,
+      reply: target.mandatory || target.source === 'routine'
+        ? `${target.title} is a must-do, so I won't move it.`
+        : `${target.title} has invitees I can't message, so reschedule it with them in Google Calendar; I'll pick up the change automatically.`,
     };
   }
   const day = parseDay(where, new Date());
@@ -528,13 +707,50 @@ async function moveCommand(t: string): Promise<CommandResult> {
     newStart = new Date(day!);
     newStart.setHours(old.getHours(), old.getMinutes(), 0, 0);
   }
-  const r = await moveEvent(target, newStart);
-  const google = r.googleError ? ` (Google Calendar didn't update: ${r.googleError})` : isGoogleConnected() ? ', also on Google Calendar' : '';
-  return {
-    intent: 'move',
-    changed: true,
-    reply: `Moved ${target.title} to ${dayName(r.start)} at ${timeOf(r.start)}${google}. Recharge time follows it automatically.`,
+  const doMove = (start: Date) => async (): Promise<CommandResult> => {
+    const r = await moveEvent(target, start);
+    const google = r.googleError ? ` (Google Calendar didn't update: ${r.googleError})` : isGoogleConnected() ? ', also on Google Calendar' : '';
+    const told = tellPeople(target, people, { kind: 'move', newStart: r.start });
+    return {
+      intent: 'move',
+      changed: true,
+      reply: `Moved ${target.title} to ${dayName(r.start)} at ${timeOf(r.start)}${google}. Recharge time follows it automatically.${told}`,
+    };
   };
+
+  const len = new Date(target.end).getTime() - new Date(target.start).getTime();
+  const newEnd = new Date(newStart.getTime() + len).toISOString();
+  const clash = findOverlap(newStart.toISOString(), newEnd, target.id);
+  const names = joinAnd(people.map((p) => shortName(p.name)));
+  const tell = names ? ` I'll let ${names} know.` : '';
+  if (clash) {
+    const slot = nextFreeSlot(newStart.toISOString(), newEnd, target.id);
+    pending = {
+      describe: `move ${target.title}`,
+      expires: Date.now() + 3 * 60_000,
+      run: doMove(slot ? new Date(slot.start) : newStart),
+      anyway: doMove(newStart),
+    };
+    return {
+      intent: 'move',
+      changed: false,
+      awaitingConfirmation: true,
+      reply: slot
+        ? `${dayName(newStart.toISOString())} at ${timeOf(newStart.toISOString())} overlaps with ${clashText(clash)}. Move ${target.title} to ${timeOf(slot.start)} instead?${tell} Or say "move it anyway".`
+        : `That overlaps with ${clashText(clash)} and the day is full around it. Say "move it anyway", or pick another day.`,
+    };
+  }
+  // Someone else is on it: they'll get a message, so check with you first.
+  if (people.length) {
+    pending = { describe: `move ${target.title}`, expires: Date.now() + 3 * 60_000, run: doMove(newStart) };
+    return {
+      intent: 'move',
+      changed: false,
+      awaitingConfirmation: true,
+      reply: `Move ${target.title} to ${dayName(newStart.toISOString())} at ${timeOf(newStart.toISOString())}?${tell} Say yes to confirm.`,
+    };
+  }
+  return doMove(newStart)();
 }
 
 async function rebalanceCommand(): Promise<CommandResult> {
@@ -556,7 +772,9 @@ async function rebalanceCommand(): Promise<CommandResult> {
     intent: 'rebalance',
     changed: false,
     awaitingConfirmation: true,
-    reply: `${plan.message} ${lines} Should I make ${doable.length === 1 ? 'that change' : `the ${doable.length} changes I can do`}?`,
+    reply: `${plan.message} ${lines} Should I make ${doable.length === 1 ? 'that change' : `the ${doable.length} changes I can do`}?${
+      doable.some((p) => p.people.length) ? ` I'll let ${joinAnd([...new Set(doable.flatMap((p) => p.people))])} know.` : ''
+    }`,
   };
 }
 
@@ -587,12 +805,18 @@ export async function handleCommand(text: string): Promise<CommandResult> {
   const t = normalizeSpoken(raw);
 
   if (pending && pending.expires > Date.now()) {
+    if (/\b(anyway|any way|keep (it|the time)|at the same time|original time)\b/.test(t)) {
+      const action = pending;
+      pending = null;
+      return (action.anyway ?? action.run)();
+    }
     if (/^(yes|yeah|yep|yup|confirm|do it|sure|ok|okay|go ahead)\b/.test(t)) {
       const action = pending;
       pending = null;
       return action.run();
     }
-    if (/^(no|nope|cancel|never ?mind|don'?t|stop)\b/.test(t)) {
+    // "No" / "cancel that" answers the question; "cancel my plans on Friday" is a new command.
+    if (/^(no|nope|cancel|never ?mind|don'?t|stop)\b/.test(t) && t.split(' ').length <= 3) {
       const what = pending.describe;
       pending = null;
       return { intent: 'confirm', changed: false, reply: `Okay, I won't ${what}.` };
@@ -611,6 +835,12 @@ export async function handleCommand(text: string): Promise<CommandResult> {
     return { intent: 'briefing', changed: false, reply: b.body };
   }
   if (/\b(bring back|restore|uncancel)\b/.test(t)) return restoreCommand(t);
+  // "What are my plans this week?", "what do I have on December 26?", "am I free Friday at 7?"
+  if (
+    !/^(add|schedule|book|put|create|cancel|delete|remove|move|reschedule|why)\b/.test(t) &&
+    /\b(my (plans|schedule|calendar|agenda|week'?s plans)|plans (for|this|next|on|today|tomorrow)|what('?s| is| are)( i| my)? (on|planned|coming up|happening|scheduled)|what do i have|what have i got|what am i doing|do i have (anything|any plans|plans|something)|anything (on|planned)|am i (free|busy|available)|what'?s my schedule|overview)\b/.test(t)
+  )
+    return plansCommand(t);
   if (/\b(why|explain)\b/.test(t) && /\b(red|low|drain\w*|battery|tired|busy|heavy|day|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.test(t)) return whyDayCommand(t);
   if (/\b(rebalance|lighten|too (much|busy)|what should i (move|cancel)|fix my (week|day|schedule))\b/.test(t)) return rebalanceCommand();
   if (/^(move|reschedule|push|shift)\b/.test(t)) return moveCommand(t);
@@ -625,7 +855,8 @@ export async function handleCommand(text: string): Promise<CommandResult> {
   if (/^(should i|can i|could i|do i have|is it (ok|okay|a good idea)|am i up for)\b/.test(t)) return shouldIGo(t);
   if (/\b(block|protect|keep .* free|add (a |some )?(buffer|break|recharge|recovery|downtime))\b/.test(t) && (isBufferWord || /\bafter\b/.test(t) || /\bprotect\b/.test(t)))
     return addBuffer(t);
-  if (/^(cancel|delete|remove|drop|clear)\b/.test(t)) return deleteEvent(t);
+  if (/^(cancel|delete|remove|drop|clear|call off)\b/.test(t) || /^(i (need|want|have) to|please|can you|could you) (cancel|call off)\b/.test(t))
+    return deleteEvent(t.replace(/^(i (need|want|have) to|please|can you|could you) /, ''));
   if (/\b(week|overbooked|red days?|busy days?|which days?)\b/.test(t) && !/^(add|schedule|book|put)\b/.test(t)) return weekReply();
   if (/\b(battery|energy level|how am i( doing)?|how'?s my (day|battery|energy)|status)\b/.test(t) && !/^(add|schedule|book|put)\b/.test(t))
     return statusReply();

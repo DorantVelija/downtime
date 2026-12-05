@@ -7,7 +7,7 @@ export function SiriConnect() {
   useEffect(() => {
     api
       .importInfo()
-      .then((i) => setUrl(i.siriUrls.find((u) => u.includes('192.168.')) ?? i.siriUrls[0] ?? null))
+      .then((i) => setUrl(i.siriUrls[0] ?? null))
       .catch(() => undefined);
   }, []);
   const steps = [

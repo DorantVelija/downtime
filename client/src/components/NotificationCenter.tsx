@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, type AppNotification, type NotificationAction } from '../api';
 import { emitDataChanged, emitOpenFixWeek, emitOpenRating } from '../appEvents';
 import { Icon } from './Icon';
+import { speak } from '../speech';
 
 function actionOf(n: AppNotification): NotificationAction | null {
   try {
@@ -60,13 +61,15 @@ export function NotificationCenter({ voiceConfigured }: { voiceConfigured: boole
         for (const n of toShow) {
           // Changes with Undo stay a minute so there's time to take them back.
           const undo = actionOf(n)?.type === 'undo';
-          if (n.kind === 'autopilot' || n.kind === 'briefing') setTimeout(() => dismiss(n.id), undo ? 60_000 : AUTO_DISMISS_MS);
+          // A message you still need to send to someone stays until you deal with it.
+          const keep = actionOf(n)?.type === 'tell';
+          if ((n.kind === 'autopilot' || n.kind === 'briefing') && !keep) setTimeout(() => dismiss(n.id), undo ? 60_000 : AUTO_DISMISS_MS);
         }
         const morning = toShow.filter((n) => n.kind === 'briefing' && n.title.startsWith('Good morning'));
-        if (morning.length && 'speechSynthesis' in window && !document.hidden) {
+        if (morning.length && !document.hidden) {
           // Read the morning briefing out loud, like an assistant. Silent if the tab is hidden.
           const b = morning[morning.length - 1];
-          window.speechSynthesis.speak(new SpeechSynthesisUtterance(`${b.title}. ${b.body ?? ''}`));
+          speak(`${b.title}. ${b.body ?? ''}`);
         }
       } catch {
         // server down: try again next tick
@@ -86,12 +89,11 @@ export function NotificationCenter({ voiceConfigured }: { voiceConfigured: boole
   }
 
   // "Do it" on a rebalance suggestion: same path as saying "fix my week" then "yes".
-  async function applySuggestion(n: AppNotification) {
-    const first = await api.voiceCommand('fix my week');
-    const final = first.awaitingConfirmation ? await api.voiceCommand('yes') : first;
-    setToasts((t) => t.map((x) => (x.id === n.id ? { ...x, kind: 'autopilot', title: 'Done', body: final.reply } : x)));
-    emitDataChanged();
-    setTimeout(() => dismiss(n.id), AUTO_DISMISS_MS);
+  // Changes can cancel plans and message people, so you see each one in Fix my week (one tap
+  // each there) instead of all of them happening from here.
+  function applySuggestion(n: AppNotification) {
+    emitOpenFixWeek();
+    dismiss(n.id);
   }
 
   function finish(n: AppNotification, body: string) {
@@ -171,24 +173,97 @@ export function NotificationCenter({ voiceConfigured }: { voiceConfigured: boole
             {a?.type === 'invite' && (
               <div className="mt-3">
                 <div className="rounded-lg bg-neutral-50 px-2.5 py-2 text-xs italic text-neutral-600 dark:bg-neutral-800/60 dark:text-neutral-300">“{a.draft}”</div>
-                <div className="mt-2 flex justify-end gap-1">
-                  <button onClick={() => dismiss(n.id)} className={ghost}>
-                    I'll go anyway
+                <div className="mt-2 flex flex-wrap justify-end gap-1">
+                  {a.free && (
+                    <button onClick={() => dismiss(n.id)} className={ghost}>
+                      Not now
+                    </button>
+                  )}
+                  <button
+                    onClick={async () => (a.start && a.end ? finish(n, (await api.acceptInvite(a.personName, a.start, a.end)).message) : dismiss(n.id))}
+                    className={ghost}
+                  >
+                    {a.free ? 'Just add' : "I'll go anyway"}
                   </button>
                   <button
                     onClick={async () => {
                       await navigator.clipboard.writeText(a.draft).catch(() => undefined);
                       finish(n, `Copied. Paste it to ${a.personName} when you're ready.`);
                     }}
-                    className={primary}
+                    className={a.chatName ? ghost : primary}
                   >
-                    <Icon name="content_copy" size={16} /> Copy reply
+                    <Icon name="content_copy" size={16} /> Copy
                   </button>
+                  {a.chatName && (
+                    <button
+                      onClick={async () => {
+                        const r = await api.sendInviteReply(a.chatName!, a.draft, a.sentAt).catch((e) => ({ ok: false, message: String(e) }));
+                        if (!r.ok) return setToasts((t) => t.map((x) => (x.id === n.id ? { ...x, body: r.message } : x)));
+                        const added = a.free && a.start && a.end ? ` ${(await api.acceptInvite(a.personName, a.start, a.end)).message}` : '';
+                        finish(n, r.message + added);
+                      }}
+                      className={primary}
+                    >
+                      <Icon name="send" size={16} /> {a.free ? 'Say yes on WhatsApp' : 'Send on WhatsApp'}
+                    </button>
+                  )}
                 </div>
               </div>
             )}
 
-            {n.kind === 'suggestion' && a?.type !== 'invite' && (
+            {a?.type === 'tell' && (
+              <div className="mt-3">
+                <div className="rounded-lg bg-neutral-50 px-2.5 py-2 text-xs italic text-neutral-600 dark:bg-neutral-800/60 dark:text-neutral-300">“{a.draft}”</div>
+                {a.queued ? (
+                  <div className="mt-2 flex flex-wrap justify-end gap-1">
+                    <button
+                      onClick={async () => {
+                        const r = await api.cancelOutbox(a.queued!).catch(() => ({ ok: false }));
+                        finish(n, r.ok ? `Okay, ${a.personName} won't get it.` : 'Too late: it was already sent.');
+                      }}
+                      className={ghost}
+                    >
+                      Don't send
+                    </button>
+                    <button
+                      onClick={async () => {
+                        const r = await api.cancelOutbox(a.queued!).catch(() => ({ ok: false }));
+                        if (!r.ok) return finish(n, 'It was already sent from WhatsApp Web.');
+                        await navigator.clipboard.writeText(a.draft).catch(() => undefined);
+                        finish(n, `Copied. Paste it to ${a.personName} on WhatsApp (it won't be sent from your computer).`);
+                      }}
+                      className={primary}
+                    >
+                      <Icon name="content_copy" size={16} /> Copy instead
+                    </button>
+                  </div>
+                ) : (
+                <div className="mt-2 flex flex-wrap justify-end gap-1">
+                  <button
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(a.draft).catch(() => undefined);
+                      finish(n, `Copied. Paste it to ${a.personName} on WhatsApp.`);
+                    }}
+                    className={ghost}
+                  >
+                    <Icon name="content_copy" size={16} /> Copy
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const r = await api.sendInviteReply(a.chatName, a.draft).catch((e) => ({ ok: false, message: String(e) }));
+                      if (!r.ok) return setToasts((t) => t.map((x) => (x.id === n.id ? { ...x, body: r.message } : x)));
+                      finish(n, r.message);
+                    }}
+                    className={primary}
+                  >
+                    <Icon name="send" size={16} /> Send on WhatsApp
+                  </button>
+                </div>
+                )}
+              </div>
+            )}
+
+            {n.kind === 'suggestion' && a?.type !== 'invite' && a?.type !== 'tell' && (
               <div className="mt-3 flex justify-end gap-1">
                 <button onClick={() => dismiss(n.id)} className={ghost}>
                   Not now
@@ -209,7 +284,7 @@ export function NotificationCenter({ voiceConfigured }: { voiceConfigured: boole
                   </button>
                 ) : (
                   <button onClick={() => applySuggestion(n)} className={primary}>
-                    Do it
+                    Fix it
                   </button>
                 )}
               </div>

@@ -9,6 +9,7 @@
 import { Router } from 'express';
 import { db } from './db/client.js';
 import { dateKey } from './routines/materialize.js';
+import { getPreferences } from './routes/preferences.js';
 
 export interface EnergySignals {
   selfReport: { level: number; at: string; hoursAgo: number } | null;
@@ -24,6 +25,8 @@ export interface EnergySignals {
   dayAdjust: { drain: number[]; willingness: number[] };
   /** Each body signal and what it does, for the "Your body today" card. */
   body: BodyEffect[];
+  /** Cycle effects are only used when you turned cycle tracking on. */
+  cycleTracking: boolean;
   reasons: string[];
 }
 
@@ -210,6 +213,7 @@ export function getEnergySignals(now = new Date()): EnergySignals {
     wellness,
     batteryAdjust: { target, weight: Math.round(weight * 100) / 100, delta },
     willingnessDelta: willingnessDelta + Math.round(screenDelta / 2) + willingness[0],
+    cycleTracking: Boolean(getPreferences().cycleTracking),
     dayAdjust: {
       drain: drain.map((x) => Math.round(x * 100) / 100),
       willingness: willingness.map((w, i) => (i === 0 ? willingnessDelta + Math.round(screenDelta / 2) + w : w)),
@@ -223,6 +227,7 @@ export function getEnergySignals(now = new Date()): EnergySignals {
 const clampDrain = (x: number) => Math.max(0.8, Math.min(1.5, x));
 
 function cycleInfo(w: WellnessToday): { day: number; length: number } | null {
+  if (!getPreferences().cycleTracking) return null;
   if (w.cycleDay === null || w.cycleDay < 1) return null;
   const length = w.cycleLength && w.cycleLength >= 21 && w.cycleLength <= 40 ? w.cycleLength : 28;
   return { day: ((w.cycleDay - 1) % length) + 1, length };
@@ -489,12 +494,14 @@ wellbeingRouter.post('/demo', async (req, res) => {
   const scenario = String((req.body as { scenario?: string }).scenario ?? 'normal');
   db.prepare("DELETE FROM wellness_daily WHERE source = 'demo'").run();
   if (scenario !== 'clear') {
-    const today = DEMO_TODAY[(scenario in DEMO_TODAY ? scenario : 'normal') as keyof typeof DEMO_TODAY];
+    const cycle = Boolean(getPreferences().cycleTracking);
+    const picked = DEMO_TODAY[(scenario in DEMO_TODAY ? scenario : 'normal') as keyof typeof DEMO_TODAY];
+    const today: WellnessFields = cycle ? picked : { ...picked, cycle_day: undefined, cycle_length: undefined };
     const wobble = (i: number, amp: number) => Math.round(Math.sin(i * 1.7) * amp * 10) / 10;
     for (let i = 14; i >= 1; i--) {
       const d = new Date();
       d.setDate(d.getDate() - i);
-      const cycle = (((today.cycle_day ?? 1) - 1 - i) % 28 + 28) % 28 + 1;
+      const cycleDay = (((picked.cycle_day ?? 1) - 1 - i) % 28 + 28) % 28 + 1;
       saveWellness(dateKey(d), 'demo', {
         sleep_hours: 7.2 + wobble(i, 0.6),
         steps: Math.round(7000 + wobble(i, 2500)),
@@ -502,8 +509,8 @@ wellbeingRouter.post('/demo', async (req, res) => {
         hrv: 50 + wobble(i, 4),
         medication_taken: 2,
         medication_scheduled: 2,
-        cycle_day: cycle,
-        cycle_length: 28,
+        cycle_day: cycle ? cycleDay : undefined,
+        cycle_length: cycle ? 28 : undefined,
         phone_screen_minutes: Math.round(180 + wobble(i, 40)),
         phone_before_bed_minutes: Math.round(20 + wobble(i, 10)),
       });

@@ -12,6 +12,10 @@ export interface SocialPreferences {
   socialFrequency?: 'daily' | 'few_times_week' | 'weekly' | 'few_times_month' | 'rarely';
   spontaneity?: 'planner' | 'spontaneous' | 'mixed';
   recoveryMethods?: string[];
+  /** Asked when you create your account. Only used to suggest cycle tracking. */
+  gender?: 'woman' | 'man' | 'nonbinary' | 'unspecified';
+  /** Menstrual-cycle effects on energy. Your choice, whatever the gender (off unless turned on). */
+  cycleTracking?: boolean;
 }
 
 export function getPreferences(): SocialPreferences {

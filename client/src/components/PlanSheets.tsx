@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type DayExplanation, type FixPlan, type FixProposal } from '../api';
+import { api, type AutoFixed, type DayExplanation, type FixPlan, type FixProposal } from '../api';
 import { OPEN_DAY, OPEN_FIX_WEEK, OPEN_PERSON, emitDataChanged, emitOpenFixWeek } from '../appEvents';
 import { PersonSheet } from './PersonSheet';
 import { Icon } from './Icon';
@@ -28,6 +28,8 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
+/** Tap a day: where it starts and ends, what plans take and free time gives back, one line on
+ * whether it's fine, and the plans themselves. */
 function DaySheet({ date, onClose }: { date: string; onClose: () => void }) {
   const [d, setD] = useState<DayExplanation | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -35,59 +37,59 @@ function DaySheet({ date, onClose }: { date: string; onClose: () => void }) {
     api.explainDay(date).then(setD).catch((e) => setError(String(e)));
   }, [date]);
 
+  const rows = d
+    ? [
+        ...d.items.map((it) => ({ key: `e${it.id}`, start: it.start, end: it.end, title: it.title, cost: it.cost as number | null, lock: it.mandatory })),
+        ...d.blocks.map((b, i) => ({ key: `b${i}`, start: b.start, end: b.end, title: 'Recharge time', cost: null, lock: false })),
+      ].sort((a, b) => a.start.localeCompare(b.start))
+    : [];
+
   return (
-    <Sheet title={d ? `${d.label.charAt(0).toUpperCase()}${d.label.slice(1)}: ${d.startBattery}% → ${d.endBattery}%` : dayName(date)} onClose={onClose}>
+    <Sheet title={d ? `${d.label.charAt(0).toUpperCase()}${d.label.slice(1)}` : dayName(date)} onClose={onClose}>
       {error && <div className="text-sm text-red-600">{error}</div>}
       {!d && !error && <div className="text-sm text-neutral-500">Loading…</div>}
       {d && (
         <div className="space-y-4 text-sm">
-          <ul className="space-y-1 text-neutral-700 dark:text-neutral-300">
-            {d.why.map((w, i) => (
-              <li key={i}>• {w}</li>
-            ))}
-          </ul>
-
-          <div>
-            <div className="mb-1 text-xs font-medium uppercase tracking-wide text-neutral-500">What's planned</div>
-            {d.items.length === 0 && <div className="text-neutral-500">Nothing on the calendar.</div>}
-            <div className="space-y-2">
-              {d.items.map((it) => (
-                <div key={it.id} className="rounded-xl bg-neutral-50 p-2.5 dark:bg-neutral-800/60">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-neutral-900 dark:text-neutral-100">
-                      {it.title}
-                      <span className="ml-2 text-xs font-normal text-neutral-500">
-                        {time(it.start)}–{time(it.end)}
-                      </span>
-                    </span>
-                    <span className={it.cost < 0 ? 'text-green-600 dark:text-green-400' : 'text-neutral-900 dark:text-neutral-100'}>
-                      {it.cost < 0 ? `+${-it.cost}%` : `−${it.cost}%`}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
-                    {it.mandatory ? 'Mandatory · ' : it.routine ? 'Routine · ' : 'Optional · '}
-                    {it.explanation}
-                  </div>
-                </div>
-              ))}
-            </div>
+          <div className="flex items-center gap-2 text-3xl font-semibold tabular-nums">
+            <span className="text-neutral-400">{d.startBattery}%</span>
+            <Icon name="arrow_forward" size={22} className="text-neutral-400" />
+            <span className={color(d.endBattery)}>{d.endBattery}%</span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 text-center text-xs">
-            <div className="rounded-xl bg-neutral-50 p-2 dark:bg-neutral-800/60">
-              <div className="text-neutral-500">Free time</div>
-              <div className="font-medium text-neutral-900 dark:text-neutral-100">
-                {d.freeHours}h (+{d.recoveryFromFreeTime}%)
+          <div className="grid grid-cols-3 gap-2 text-center">
+            {[
+              ['Plans', d.planEffect > 0 ? `+${d.planEffect}%` : `${d.planEffect === 0 ? '' : '−'}${Math.abs(d.planEffect)}%`],
+              ['Free time', `+${d.restEffect}%`],
+              ['Mandatory', `${d.mandatoryHours}h`],
+            ].map(([k, v]) => (
+              <div key={k} className="rounded-xl bg-neutral-50 p-2 dark:bg-neutral-800/60">
+                <div className="text-xs text-neutral-500">{k}</div>
+                <div className="font-semibold text-neutral-900 dark:text-neutral-100">{v}</div>
               </div>
-            </div>
-            <div className="rounded-xl bg-neutral-50 p-2 dark:bg-neutral-800/60">
-              <div className="text-neutral-500">Mandatory</div>
-              <div className="font-medium text-neutral-900 dark:text-neutral-100">{d.mandatoryHours}h</div>
-            </div>
-            <div className="rounded-xl bg-neutral-50 p-2 dark:bg-neutral-800/60">
-              <div className="text-neutral-500">Willingness</div>
-              <div className="font-medium text-neutral-900 dark:text-neutral-100">{d.willingness.label}</div>
-            </div>
+            ))}
+          </div>
+
+          <div>
+            <div className={d.overbooked ? 'font-medium text-red-600 dark:text-red-400' : 'font-medium text-neutral-800 dark:text-neutral-200'}>{d.verdict}</div>
+            {d.note && <div className="mt-0.5 text-xs text-neutral-500">{d.note}</div>}
+          </div>
+
+          <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+            {rows.length === 0 && <div className="text-neutral-500">Nothing planned.</div>}
+            {rows.map((r) => (
+              <div key={r.key} className="flex items-center gap-3 py-2">
+                <span className="w-16 shrink-0 text-xs tabular-nums text-neutral-500">{time(r.start)}</span>
+                <span className={`min-w-0 flex-1 truncate ${r.cost === null ? 'text-green-600 dark:text-green-400' : 'text-neutral-900 dark:text-neutral-100'}`}>
+                  {r.title}
+                </span>
+                {r.lock && <Icon name="lock" size={14} className="text-neutral-400" />}
+                {r.cost !== null && (
+                  <span className={`tabular-nums ${r.cost < 0 ? 'text-green-600 dark:text-green-400' : 'text-neutral-700 dark:text-neutral-300'}`}>
+                    {r.cost < 0 ? `+${-r.cost}%` : `−${r.cost}%`}
+                  </span>
+                )}
+              </div>
+            ))}
           </div>
 
           {d.overbooked && d.items.some((x) => x.canChange) && (
@@ -109,20 +111,34 @@ function DaySheet({ date, onClose }: { date: string; onClose: () => void }) {
 
 const ACTION_LABEL: Record<FixProposal['action'], string> = { shorten: 'Shorten', move: 'Move', cancel: 'Cancel' };
 
+/** "Ana", "Ana and Besart", "Ana, Besart and Petar". */
+function names(xs: string[]): string {
+  return xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
+}
+
+/** Each change asks "Sure?" first, with the exact message the people on the plan will get.
+ * Safe changes (your own plans, nobody else on them) are already made when this opens, if
+ * "Fix overbooked days for me" is on: listed at the top with Undo. */
 function FixWeekSheet({ onClose }: { onClose: () => void }) {
   const [plan, setPlan] = useState<FixPlan | null>(null);
-  const [confirming, setConfirming] = useState<number | null>(null);
+  const [auto, setAuto] = useState<(AutoFixed & { undone?: string })[]>([]);
   const [done, setDone] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
+  /** The change (or 'all') waiting for your yes. */
+  const [confirming, setConfirming] = useState<number | 'all' | null>(null);
 
   const load = () => api.fixWeek().then(setPlan);
   useEffect(() => {
-    load();
+    api.fixWeekNow().then(({ done: made, ...rest }) => {
+      setPlan(rest);
+      setAuto(made);
+      if (made.length) emitDataChanged();
+    });
   }, []);
 
   async function apply(p: FixProposal) {
     setBusy(true);
-    const r = await api.applyFix(p);
+    const r = await api.applyFix(p).catch(() => ({ ok: false, message: "Couldn't make that change." }));
     setBusy(false);
     setConfirming(null);
     setDone((d) => ({ ...d, [p.eventId]: r.message }));
@@ -135,18 +151,47 @@ function FixWeekSheet({ onClose }: { onClose: () => void }) {
     const results: Record<number, string> = {};
     for (const p of plan.proposals.filter((x) => x.canApply && !done[x.eventId])) results[p.eventId] = (await api.applyFix(p)).message;
     setBusy(false);
+    setConfirming(null);
     setDone((d) => ({ ...d, ...results }));
     emitDataChanged();
   }
 
+  async function undo(a: AutoFixed) {
+    const r = await api.undoFix({ eventId: a.eventId, start: a.start, end: a.end });
+    setAuto((list) => list.map((x) => (x.eventId === a.eventId ? { ...x, undone: r.message } : x)));
+    emitDataChanged();
+  }
+
   const doable = plan?.proposals.filter((p) => p.canApply && !done[p.eventId]) ?? [];
+  const label = (p: FixProposal) => `${ACTION_LABEL[p.action]}${p.people.length ? ` & tell ${names(p.people)}` : ' it'}…`;
+  const question = (p: FixProposal) =>
+    p.action === 'cancel' ? `Cancel ${p.title}? It gets parked, not lost.` : `${ACTION_LABEL[p.action]} ${p.title}?`;
+  const everyone = [...new Set(doable.flatMap((p) => p.people))];
 
   return (
     <Sheet title="Fix my week" onClose={onClose}>
       {!plan && <div className="text-sm text-neutral-500">Simulating every option…</div>}
       {plan && (
         <div className="space-y-4 text-sm">
-          <div className="text-neutral-700 dark:text-neutral-300">{plan.message}</div>
+          {auto.length > 0 && (
+            <div className="space-y-1.5 rounded-xl bg-emerald-50 p-3 dark:bg-emerald-900/20">
+              <div className="text-xs font-medium text-emerald-700 dark:text-emerald-300">Done for you (only your own plans)</div>
+              {auto.map((a) => (
+                <div key={a.eventId} className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-neutral-700 dark:text-neutral-300">{a.undone ?? a.message}</span>
+                  {!a.undone && (
+                    <button onClick={() => undo(a)} className="btn-ghost shrink-0 px-2 py-0.5 text-xs ring-1 ring-black/10 dark:ring-white/10">
+                      Undo
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="text-neutral-700 dark:text-neutral-300">
+            {auto.length > 0 && plan.proposals.length === 0 ? 'That was all it needed.' : plan.message}
+          </div>
 
           {plan.proposals.length > 0 && (
             <div className="grid grid-cols-7 gap-1 text-center text-[11px]">
@@ -177,33 +222,42 @@ function FixWeekSheet({ onClose }: { onClose: () => void }) {
                     >
                       {ACTION_LABEL[p.action]}
                     </span>
-                    <span className="text-neutral-800 dark:text-neutral-200">{p.summary.replace(/ \(Has other invitees[^)]*\)/, '')}</span>
+                    <span className="text-neutral-800 dark:text-neutral-200">{p.summary.replace(/ \((Has other invitees|It has invitees)[^)]*\)/, '')}</span>
                   </div>
                 </div>
                 <div className="mt-2">
                   {done[p.eventId] ? (
-                    <div className="flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400"><Icon name="check" size={16} /> {done[p.eventId]}</div>
+                    <div className="flex items-start gap-1 text-xs text-emerald-600 dark:text-emerald-400">
+                      <Icon name="check" size={16} /> <span>{done[p.eventId]}</span>
+                    </div>
                   ) : !p.canApply ? (
-                    <div className="flex items-center gap-1 text-xs text-neutral-400"><Icon name="group" size={14} /> Change it with the others</div>
+                    <div className="flex items-center gap-1 text-xs text-neutral-400">
+                      <Icon name="group" size={14} /> It has invitees the app can't message: change it with them
+                    </div>
                   ) : confirming === p.eventId ? (
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-neutral-600 dark:text-neutral-300">
-                        Cancel it? (It gets parked, not lost.)
-                      </span>
-                      <button disabled={busy} onClick={() => apply(p)} className="btn-primary px-3 py-1 text-xs">
-                        Yes
-                      </button>
-                      <button onClick={() => setConfirming(null)} className="btn-ghost px-3 py-1 text-xs">
-                        No
-                      </button>
+                    <div className="space-y-2 rounded-lg bg-white p-2.5 text-xs ring-1 ring-black/10 dark:bg-neutral-900 dark:ring-white/10">
+                      <div className="font-medium text-neutral-800 dark:text-neutral-200">{question(p)}</div>
+                      {p.messages.map((m) => (
+                        <div key={m.name} className="text-neutral-600 dark:text-neutral-300">
+                          {m.name} gets on WhatsApp: <span className="italic">“{m.text}”</span>
+                        </div>
+                      ))}
+                      <div className="flex gap-2">
+                        <button disabled={busy} onClick={() => apply(p)} className="btn-primary px-3 py-1 text-xs">
+                          {busy ? 'Doing it…' : `Yes, ${ACTION_LABEL[p.action].toLowerCase()} it${p.messages.length ? ' and send' : ''}`}
+                        </button>
+                        <button disabled={busy} onClick={() => setConfirming(null)} className="btn-ghost px-3 py-1 text-xs">
+                          No
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <button
                       disabled={busy}
-                      onClick={() => (p.action === 'cancel' ? setConfirming(p.eventId) : apply(p))}
-                      className="btn-ghost px-3 py-1 text-xs ring-1 ring-black/10 dark:ring-white/10"
+                      onClick={() => setConfirming(p.eventId)}
+                      className={`px-3 py-1 text-xs ${p.action === 'cancel' ? 'btn-ghost text-red-600 ring-1 ring-red-200 dark:text-red-400 dark:ring-red-900' : 'btn-ghost ring-1 ring-black/10 dark:ring-white/10'}`}
                     >
-                      {ACTION_LABEL[p.action]} it{p.action === 'cancel' ? '…' : ''}
+                      {label(p)}
                     </button>
                   )}
                 </div>
@@ -211,10 +265,29 @@ function FixWeekSheet({ onClose }: { onClose: () => void }) {
             ))}
           </div>
 
+          {confirming === 'all' && (
+            <div className="space-y-2 rounded-xl bg-white p-3 text-xs ring-1 ring-black/10 dark:bg-neutral-900 dark:ring-white/10">
+              <div className="font-medium text-neutral-800 dark:text-neutral-200">
+                Make all {doable.length} changes?{doable.some((p) => p.action === 'cancel') ? ' Cancelled plans get parked, not lost.' : ''}
+              </div>
+              {everyone.length > 0 && (
+                <div className="text-neutral-600 dark:text-neutral-300">{names(everyone)} will get a WhatsApp message (shown on each change above).</div>
+              )}
+              <div className="flex gap-2">
+                <button disabled={busy} onClick={applyAll} className="btn-primary px-3 py-1 text-xs">
+                  {busy ? 'Doing it…' : 'Yes, make them'}
+                </button>
+                <button disabled={busy} onClick={() => setConfirming(null)} className="btn-ghost px-3 py-1 text-xs">
+                  No
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex gap-2">
-            {doable.length > 1 && (
-              <button disabled={busy} onClick={applyAll} className="btn-primary flex-1 py-2">
-                Apply all {doable.length} I can do
+            {doable.length > 1 && confirming !== 'all' && (
+              <button disabled={busy} onClick={() => setConfirming('all')} className="btn-primary flex-1 py-2">
+                Fix all {doable.length}…
               </button>
             )}
             {Object.keys(done).length > 0 && (
@@ -224,7 +297,8 @@ function FixWeekSheet({ onClose }: { onClose: () => void }) {
             )}
           </div>
           <div className="text-[11px] text-neutral-500">
-            Mandatory plans are never touched. Cancelled plans are parked, not deleted.
+            Nothing here changes until you say yes. Must-dos are never touched. Cancelled plans are parked, not deleted. When a plan has
+            people on it, they get the message shown before you confirm.
           </div>
         </div>
       )}

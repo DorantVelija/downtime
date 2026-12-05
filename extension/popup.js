@@ -77,6 +77,7 @@ function renderDebug(debug) {
     line('Unreadable timestamps', debug.unparsedTimestamps);
   }
   if (debug.mode) line('Reader', debug.mode === 'rows' ? 'row fallback' : 'classic');
+  if (debug.chatList) line('Chat list', `${debug.chatList.rows} chats read, ${debug.chatList.invites} unread invite${debug.chatList.invites === 1 ? '' : 's'}`);
   line('Status', debug.note);
   line('Last scan', new Date(debug.at).toLocaleTimeString());
   if (debug.diagnostics) {
@@ -156,38 +157,8 @@ document.getElementById('demoBtn').addEventListener('click', () => {
   }
 });
 
-// ---- opt-in scrolling tracker -------------------------------------------------------------
-function todayKey() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function renderScreenTime(screenTime, enabled) {
-  const out = document.getElementById('screenTimeToday');
-  if (!enabled) {
-    out.textContent = 'Off.';
-    return;
-  }
-  const day = (screenTime || {})[todayKey()] || {};
-  const parts = Object.entries(day).map(([cat, v]) => `${cat} ${v.minutes}m${v.late ? ` (${v.late}m after midnight)` : ''}`);
-  out.textContent = parts.length ? `Today: ${parts.join(', ')}` : 'On. Nothing counted yet today.';
-}
-
-const toggle = document.getElementById('screenTimeToggle');
-chrome.storage.local.get(['screenTimeEnabled', 'screenTime'], (data) => {
-  toggle.checked = Boolean(data.screenTimeEnabled);
-  renderScreenTime(data.screenTime, toggle.checked);
+const inviteMode = document.getElementById('inviteMode');
+chrome.storage.local.get(['inviteMode', 'inviteHelper'], (d) => {
+  inviteMode.value = ['off', 'ask', 'auto'].includes(d.inviteMode) ? d.inviteMode : d.inviteHelper === false ? 'off' : 'ask';
 });
-toggle.addEventListener('change', () => {
-  chrome.storage.local.set({ screenTimeEnabled: toggle.checked });
-  chrome.storage.local.get(['screenTime'], (data) => renderScreenTime(data.screenTime, toggle.checked));
-});
-chrome.storage.onChanged.addListener((changes) => {
-  if (changes.screenTime) renderScreenTime(changes.screenTime.newValue, toggle.checked);
-});
-
-const inviteToggle = document.getElementById('inviteToggle');
-chrome.storage.local.get('inviteHelper', (d) => {
-  inviteToggle.checked = d.inviteHelper !== false;
-});
-inviteToggle.addEventListener('change', () => chrome.storage.local.set({ inviteHelper: inviteToggle.checked }));
+inviteMode.addEventListener('change', () => chrome.storage.local.set({ inviteMode: inviteMode.value }));

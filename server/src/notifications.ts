@@ -9,7 +9,20 @@ export type NotificationAction =
   | { type: 'restore'; parkedId: number; date: string }
   | { type: 'energy' }
   | { type: 'undo'; eventId: number; start: string; end: string }
-  | { type: 'invite'; personName: string; draft: string };
+  /** A plan with someone changed: the message to let them know (WhatsApp Web wasn't open). */
+  | { type: 'tell'; personName: string; chatName: string; draft: string; /** Waiting in the outbox for WhatsApp Web. */ queued?: number }
+  | {
+      type: 'invite';
+      personName: string;
+      draft: string;
+      /** The WhatsApp chat's title, its time, and when they asked (newer notifications only). */
+      chatName?: string;
+      /** You're free: the draft says yes, and the plan goes in the calendar. */
+      free?: boolean;
+      start?: string;
+      end?: string;
+      sentAt?: string;
+    };
 
 /** Records something the app did or wants from the user. With a dedupe key, the same
  * notification is never stored twice (e.g. one nudge per event, even across restarts).

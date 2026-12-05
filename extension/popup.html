@@ -84,24 +84,17 @@
     <div class="status"><span id="statusDot" class="dot"></span><span id="statusText">Checking backend...</span></div>
     <div class="debug" id="debug">Live check: open WhatsApp Web and a chat.</div>
     <div id="chats"><div class="empty">Open a chat on WhatsApp Web to start passively reading signals.</div></div>
-    <label class="debug" style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer">
-      <input type="checkbox" id="screenTimeToggle" style="margin-top: 2px" />
-      <span>
-        <b>Track scrolling time</b> (optional)<br />
-        Counts minutes on Instagram, TikTok, YouTube, Reddit, X... while you're actively using Chrome. Only the category and
-        minutes are sent, never URLs or content. Lots of (late-night) scrolling lowers your battery estimate.
-        <span id="screenTimeToday" style="display: block; margin-top: 4px"></span>
-      </span>
-    </label>
-    <label class="debug" style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer">
-      <input type="checkbox" id="inviteToggle" style="margin-top: 2px" />
-      <span>
-        <b>Reply helper for invites</b><br />
-        When someone asks to meet during your recharge time (or on a day you're already drained), it drafts a kind reply
-        with a better time. Nothing is sent for you: you check it and press Enter. Only that one message goes to your
-        local Downtime server, and it isn't stored.
-      </span>
-    </label>
+    <div class="debug">
+      <b>Reply helper for invites</b><br />
+      When someone asks to meet during your recharge time (or on a day you're already drained), Downtime writes a kind
+      reply with a better time and shows it on WhatsApp Web, plus a desktop notification if WhatsApp isn't in front. Only
+      that one message goes to your local Downtime server, and it isn't stored.
+      <select id="inviteMode" style="display: block; width: 100%; margin-top: 6px">
+        <option value="ask">Ask me: it sends when I press Send</option>
+        <option value="auto">Send by itself after 30 seconds (I can stop it)</option>
+        <option value="off">Off</option>
+      </select>
+    </div>
     <button id="syncBtn" class="secondary">Sync now (send this chat's signals immediately)</button>
     <button id="demoBtn">Load demo data (no WhatsApp needed)</button>
     <script src="panel.js"></script>

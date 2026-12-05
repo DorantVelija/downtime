@@ -107,7 +107,7 @@ const hasRealKey = Boolean(process.env.ANTHROPIC_API_KEY || process.env.OPENAI_A
  * words aren't required since speech transcripts rarely capitalize correctly. */
 export function detectPeopleMentioned(text: string): string[] {
   const match = text.match(
-    /\bwith\s+([a-zA-ZÀ-ſ][a-zA-ZÀ-ſ\s,&]*?)(?:[.,]|\s+(?:from|at|we|it|today|tonight|tomorrow|yesterday|this|that|for|on|next|in|around|between|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|and it|and we)\b|\s+\d|$)/i
+    /\bwith\s+([a-zA-ZÀ-ſ][a-zA-ZÀ-ſ\s,&]*?)(?:[.,]|\s+(?:from|at|we|it|today|tonight|tomorrow|yesterday|this|that|for|on|next|in|around|between|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|and it|and we|january|february|march|april|june|july|august|september|october|november|december|jan|feb|apr|jun|jul|aug|sept?|oct|nov|dec)\b|\s+\d|$)/i
   );
   if (!match) return [];
   return match[1]

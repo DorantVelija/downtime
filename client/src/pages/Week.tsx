@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type AutopilotSettings, type EventWithPrediction, type RecoveryBlock, type WeekPayload } from '../api';
+import { api, deleteTellsText, type AutopilotSettings, type EventWithPrediction, type RecoveryBlock, type WeekPayload } from '../api';
 import { DATA_CHANGED, OPEN_RATING, emitOpenFixWeek, takePendingRating } from '../appEvents';
 import { LastNightCard } from '../components/LastNightCard';
 import { ParkedPlans } from '../components/ParkedPlans';
@@ -333,7 +333,8 @@ export function Week() {
                   }}
                   onVoiceCheckin={voiceConfigured ? () => setVoiceTarget(item.event) : undefined}
                   onDelete={async () => {
-                    if (!window.confirm(`Delete "${item.event.title}"?`)) return;
+                    const tells = deleteTellsText(item.event);
+                    if (!window.confirm(`Delete "${item.event.title}"?${tells ? `\n\n${tells}` : ''}`)) return;
                     await api.deleteEvent(item.event.id);
                     refresh();
                   }}

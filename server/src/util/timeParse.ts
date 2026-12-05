@@ -11,6 +11,10 @@ const NUMBER_WORDS: Record<string, string> = {
 };
 
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH = String.raw`(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
+const MONTH_DAY = new RegExp(String.raw`\b${MONTH}\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?`);
+const DAY_MONTH = new RegExp(String.raw`\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?${MONTH}\b(?:,?\s+(\d{4}))?`);
 
 /** Lowercases and smooths over typical speech-to-text output ("7 p.m.", "seven thirty"). */
 export function normalizeSpoken(text: string): string {
@@ -45,6 +49,49 @@ export function parseDay(text: string, now: Date, past = false): Date | null {
     d.setDate(d.getDate() + n);
     return d;
   };
+
+  // A calendar date: "december 26", "dec 26th", "26 december", "the 26th of december",
+  // "12/26" (month first, the way WhatsApp shows dates here; "26/12" works too), "the 26th".
+  // A date that already passed this year means next year (unless talking about the past).
+  const onDate = (month: number, day: number, year?: number): Date | null => {
+    if (month < 0 || month > 11 || day < 1 || day > 31) return null;
+    const make = (y: number) => {
+      const d = new Date(y, month, day);
+      return d.getMonth() === month ? d : null; // "february 30"
+    };
+    let d = make(year ?? today.getFullYear());
+    if (d && !year && !past && d < plus(-1)) d = make(today.getFullYear() + 1);
+    if (d && !year && past && d > today) d = make(today.getFullYear() - 1);
+    return d;
+  };
+  const monthIndex = (m: string) => MONTHS.indexOf(m.slice(0, 3));
+  const md = t.match(MONTH_DAY);
+  if (md) {
+    const d = onDate(monthIndex(md[1]), Number(md[2]), md[3] ? Number(md[3]) : undefined);
+    if (d) return d;
+  }
+  const dm = t.match(DAY_MONTH);
+  if (dm) {
+    const d = onDate(monthIndex(dm[2]), Number(dm[1]), dm[3] ? Number(dm[3]) : undefined);
+    if (d) return d;
+  }
+  const numeric = t.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
+  if (numeric) {
+    const a = Number(numeric[1]);
+    const b = Number(numeric[2]);
+    const y = numeric[3] ? (numeric[3].length === 2 ? 2000 + Number(numeric[3]) : Number(numeric[3])) : undefined;
+    const d = a > 12 ? onDate(b - 1, a, y) : onDate(a - 1, b, y);
+    if (d) return d;
+  }
+  const nth = t.match(/\b(?:on )?the (\d{1,2})(?:st|nd|rd|th)\b/);
+  if (nth) {
+    const n = Number(nth[1]);
+    let d = onDate(today.getMonth(), n, today.getFullYear());
+    if (d && d < today && !past) d = onDate((today.getMonth() + 1) % 12, n, today.getFullYear() + (today.getMonth() === 11 ? 1 : 0));
+    if (d) return d;
+  }
+  const inDays = t.match(/\bin (\d{1,2}) (days?|weeks?)\b/);
+  if (inDays) return plus(Number(inDays[1]) * (inDays[2].startsWith('w') ? 7 : 1));
 
   if (/\bday after tomorrow\b/.test(t)) return plus(2);
   if (/\btomorrow\b/.test(t)) return plus(1);

@@ -17,7 +17,8 @@ export interface EventWithPrediction {
   is_work: number;
   mandatory: number;
   source: string;
-  attendees: { id: number; display_name: string }[];
+  /** `fromChats`: from your WhatsApp chats; told on WhatsApp if you delete the plan. */
+  attendees: { id: number; display_name: string; fromChats?: boolean }[];
   prediction: Prediction;
   rated: boolean;
   rating: { stars: number; batteryDelta: number; tags: string[]; description: string | null } | null;
@@ -61,6 +62,7 @@ export interface EnergySignals {
   willingnessDelta: number;
   dayAdjust: { drain: number[]; willingness: number[] };
   body: BodyEffect[];
+  cycleTracking: boolean;
   reasons: string[];
 }
 
@@ -92,6 +94,8 @@ export interface SocialPreferences {
   socialFrequency?: 'daily' | 'few_times_week' | 'weekly' | 'few_times_month' | 'rarely';
   spontaneity?: 'planner' | 'spontaneous' | 'mixed';
   recoveryMethods?: string[];
+  gender?: 'woman' | 'man' | 'nonbinary' | 'unspecified';
+  cycleTracking?: boolean;
 }
 
 export interface Routine {
@@ -188,7 +192,9 @@ export type NotificationAction =
   | { type: 'restore'; parkedId: number; date: string }
   | { type: 'energy' }
   | { type: 'undo'; eventId: number; start: string; end: string }
-  | { type: 'invite'; personName: string; draft: string };
+  /** A plan with someone changed: the message to send them. */
+  | { type: 'tell'; personName: string; chatName: string; draft: string; /** Waiting for WhatsApp Web to open. */ queued?: number }
+  | { type: 'invite'; personName: string; draft: string; chatName?: string; free?: boolean; start?: string; end?: string; sentAt?: string };
 
 export interface FixProposal {
   eventId: number;
@@ -199,8 +205,33 @@ export interface FixProposal {
   newStart?: string;
   newEnd?: string;
   canApply: boolean;
+  /** First names of the people on the plan: they get a message when you apply it. */
+  people: string[];
+  /** The exact message each of them gets: shown before you confirm. */
+  messages: { name: string; text: string }[];
   impact: { date: string; before: number; after: number }[];
   summary: string;
+}
+
+/** A change the app made by itself (a solo plan), with where it was for Undo. */
+export interface AutoFixed {
+  message: string;
+  eventId: number;
+  start: string;
+  end: string;
+}
+
+/** What's in the way when a new plan would sit on top of another one. */
+export interface Overlap {
+  clash: { id: number; title: string; start: string; end: string };
+  suggestion: { start: string; end: string } | null;
+}
+
+/** Thrown by createEvent when the time is taken: offer `suggestion`, or retry with allow_overlap. */
+export class OverlapError extends Error {
+  constructor(public overlap: Overlap) {
+    super(`Overlaps with ${overlap.clash.title}`);
+  }
 }
 
 export interface FixPlan {
@@ -234,6 +265,11 @@ export interface DayExplanation {
     canChange: boolean;
   }[];
   blocks: { start: string; end: string; reason: string | null }[];
+  /** Start + planEffect + restEffect = end (the battery stops at 0 and 100). */
+  planEffect: number;
+  restEffect: number;
+  verdict: string;
+  note: string | null;
   why: string[];
 }
 
@@ -327,9 +363,21 @@ export const api = {
     group_size?: number;
     is_work?: boolean;
     person_ids?: number[];
-  }) => request<EventWithPrediction>('/events', { method: 'POST', body: JSON.stringify(body) }),
+    allow_overlap?: boolean;
+  }) =>
+    request<EventWithPrediction>('/events', { method: 'POST', body: JSON.stringify(body) }).catch((err: Error) => {
+      // 409 = it would sit on top of another plan (see server/src/events/overlap.ts).
+      const m = /^409 (.*)$/s.exec(err.message);
+      if (m) {
+        const j = JSON.parse(m[1]) as Overlap & { error: string };
+        throw new OverlapError({ clash: j.clash, suggestion: j.suggestion });
+      }
+      throw err;
+    }),
   deleteEvent: (eventId: number) =>
-    request<{ ok: true; googleDeleted: boolean; googleError?: string }>(`/events/${eventId}`, { method: 'DELETE' }),
+    request<{ ok: true; googleDeleted: boolean; googleError?: string; told?: string }>(`/events/${eventId}`, { method: 'DELETE' }),
+  /** "Don't send" a message still waiting for WhatsApp Web. ok: false if it already went. */
+  cancelOutbox: (id: number) => request<{ ok: boolean }>(`/invites/outbox/${id}`, { method: 'DELETE' }),
   createPerson: (body: { display_name: string; relationship?: string }) =>
     request<{ id: number }>('/people', { method: 'POST', body: JSON.stringify(body) }),
   voiceDraftEvent: (transcript: string) =>
@@ -383,7 +431,9 @@ export const api = {
   setTrait: (id: number, trait: string, on: boolean) =>
     request<unknown>(`/people/${id}/traits`, { method: 'PUT', body: JSON.stringify({ trait, on }) }),
   fixWeek: () => request<FixPlan>('/plan/fix-week'),
-  applyFix: (p: FixProposal) => request<{ ok: boolean; message: string }>('/plan/apply', { method: 'POST', body: JSON.stringify(p) }),
+  /** Makes the safe changes first (if that setting is on), then returns what's left. */
+  fixWeekNow: () => request<FixPlan & { done: AutoFixed[] }>('/plan/fix-week', { method: 'POST' }),
+  applyFix: (p: FixProposal) => request<{ ok: boolean; message: string; told?: string }>('/plan/apply', { method: 'POST', body: JSON.stringify(p) }),
   explainDay: (date: string) => request<DayExplanation>(`/plan/day/${date}`),
   parked: () => request<ParkedPlan[]>('/plan/parked'),
   restoreParked: (id: number, date?: string) =>
@@ -392,7 +442,7 @@ export const api = {
   dismissPrompt: (eventId: number) => request<{ ok: true }>(`/events/${eventId}/dismiss-prompt`, { method: 'POST' }),
   dismissAllPrompts: () => request<{ ok: true; dismissed: number }>('/events/dismiss-all-prompts', { method: 'POST' }),
   briefingNow: () => request<{ title: string; body: string }>('/notifications/briefing', { method: 'POST' }),
-  voiceStatus: () => request<{ configured: boolean; assistantConfigured: boolean }>('/voice/status'),
+  voiceStatus: () => request<{ configured: boolean; assistantConfigured: boolean; speak?: boolean }>('/voice/status'),
   voiceCommand: (text: string) => request<CommandResult>('/voice/command', { method: 'POST', body: JSON.stringify({ text }) }),
   event: (eventId: number) => request<EventWithPrediction>(`/events/${eventId}`),
   resizeRecoveryBlock: (id: number, minutes: number) =>
@@ -402,6 +452,11 @@ export const api = {
     request<{ settings: AutopilotSettings; lastRun: AutopilotRun }>('/autopilot', { method: 'PUT', body: JSON.stringify(patch) }),
   undoFix: (a: { eventId: number; start: string; end: string }) =>
     request<{ ok: boolean; message: string }>('/plan/undo', { method: 'POST', body: JSON.stringify(a) }),
+  /** Sends an invite reply from WhatsApp Web on this computer (through the extension). */
+  sendInviteReply: (chatName: string, text: string, since?: string) =>
+    request<{ ok: boolean; message: string }>('/invites/send', { method: 'POST', body: JSON.stringify({ chatName, text, since }) }),
+  acceptInvite: (personName: string, start: string, end: string) =>
+    request<{ ok: boolean; message: string }>('/invites/accept', { method: 'POST', body: JSON.stringify({ personName, start, end }) }),
   runAutopilot: () => request<AutopilotRun>('/autopilot/run', { method: 'POST' }),
   notifications: (after?: number) =>
     request<AppNotification[]>(`/notifications${after !== undefined ? `?after=${after}` : ''}`),
@@ -428,3 +483,13 @@ export const api = {
     request<{ ok: true }>(`/routines/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteRoutine: (id: number) => request<{ ok: true }>(`/routines/${id}`, { method: 'DELETE' }),
 };
+
+/** For the "Delete?" question: who from your chats gets a WhatsApp message that it's off
+ * (only for plans that haven't happened yet). '' if nobody. */
+export function deleteTellsText(e: Pick<EventWithPrediction, 'start' | 'attendees'>): string {
+  if (new Date(e.start) <= new Date()) return '';
+  const names = e.attendees.filter((a) => a.fromChats).map((a) => a.display_name);
+  if (!names.length) return '';
+  const who = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `${who} will get a WhatsApp message that it's off.`;
+}

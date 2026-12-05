@@ -20,11 +20,11 @@ import { planRouter } from './routes/plan.js';
 import { invitesRouter } from './routes/invites.js';
 import { startBriefingScheduler } from './scheduler/briefing.js';
 import { kickAutopilot } from './autopilot/recovery.js';
-import { lanGuard } from './lanGuard.js';
+import { lanGuard, writePairingFile } from './lanGuard.js';
 import './db/client.js'; // ensures schema is applied before anything queries it
 
 const app = express();
-app.use(lanGuard); // other devices: wellness import only, with a token
+app.use(lanGuard); // other devices (phone app, Siri, health import): only with the token
 app.use(cors()); // the Chrome extension calls this from web.whatsapp.com's origin
 app.use(express.json({ limit: '5mb' })); // wellness exports can be large
 
@@ -53,4 +53,5 @@ app.listen(port, () => {
   startRoutineMaterializationScheduler();
   startBriefingScheduler();
   kickAutopilot(); // protect recovery time right away, not 15 min after boot
+  if (process.env.PAIRING_FILE !== 'off') writePairingFile(port).catch(() => undefined); // for the phone app
 });

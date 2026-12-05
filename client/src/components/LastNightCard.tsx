@@ -34,7 +34,6 @@ export function LastNightCard({ signals, onSaved }: { signals: EnergySignals; on
   const body = signals.body ?? [];
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [f, setF] = useState({
     sleep: w?.sleepHours?.toString() ?? '',
     steps: w?.steps?.toString() ?? '',
@@ -63,13 +62,6 @@ export function LastNightCard({ signals, onSaved }: { signals: EnergySignals; on
     onSaved();
   }
 
-  async function demo(s: 'rough' | 'normal' | 'great' | 'clear') {
-    setBusy(true);
-    await api.wellnessDemo(s);
-    setBusy(false);
-    onSaved();
-  }
-
   const input =
     'mt-1 w-full rounded-lg bg-neutral-50 px-2 py-1.5 text-sm ring-1 ring-black/5 focus:outline-none focus:ring-neutral-400 dark:bg-neutral-800 dark:ring-white/10';
   const field = (key: keyof typeof f, label: string, step = '1') => (
@@ -94,7 +86,7 @@ export function LastNightCard({ signals, onSaved }: { signals: EnergySignals; on
         ) : (
           <span className="flex items-center gap-1.5">
             <Icon name="favorite" size={16} className="text-neutral-400" />
-            Add body data (sleep, steps, heart, cycle…)
+            Add body data (sleep, steps, heart…)
           </span>
         )}
         <Icon name={open ? 'expand_less' : 'expand_more'} size={16} className="ml-auto flex-shrink-0 text-neutral-300 dark:text-neutral-600" />
@@ -128,7 +120,7 @@ export function LastNightCard({ signals, onSaved }: { signals: EnergySignals; on
               {field('hr', 'Resting HR')}
               {field('screen', 'Phone (h)', '0.5')}
               {field('bed', 'Before bed (m)', '5')}
-              {field('cycle', 'Cycle day')}
+              {signals.cycleTracking && field('cycle', 'Cycle day')}
               {field('medsTaken', 'Meds taken')}
               {field('medsPlanned', 'Meds planned')}
               <div className="col-span-3 flex justify-end gap-1">
@@ -141,17 +133,7 @@ export function LastNightCard({ signals, onSaved }: { signals: EnergySignals; on
               <button onClick={() => setEditing(true)} className="btn-ghost px-2 py-1 text-xs">
                 <Icon name="edit" size={14} /> Enter
               </button>
-              <span className="ml-auto text-neutral-400">Demo:</span>
-              {(['rough', 'normal', 'great'] as const).map((s) => (
-                <button key={s} disabled={busy} onClick={() => demo(s)} className="btn-ghost px-2 py-1 text-xs capitalize">
-                  {s}
-                </button>
-              ))}
-              {w?.sources?.includes('demo') && (
-                <button disabled={busy} onClick={() => demo('clear')} className="btn-ghost px-2 py-1 text-xs" title="Remove demo data">
-                  <Icon name="close" size={14} />
-                </button>
-              )}
+              <span className="ml-auto text-neutral-400">Demo data: Settings → Body &amp; health</span>
             </div>
           )}
         </div>

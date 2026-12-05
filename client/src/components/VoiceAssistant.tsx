@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { speak, stopSpeaking } from '../speech';
 import { Icon } from './Icon';
 import { ConversationProvider, useConversation, useConversationClientTool } from '@elevenlabs/react';
 import { api, type CommandResult } from '../api';
@@ -7,8 +8,9 @@ import { emitDataChanged } from '../appEvents';
 // A floating "talk to your calendar" button, available on every tab.
 //
 // Two engines, same brain (POST /api/voice/command does the parsing and the action):
-//  - Browser (default, zero keys): SpeechRecognition -> command -> reply spoken with
-//    speechSynthesis. Push to talk; it re-opens the mic by itself when it asked a yes/no.
+//  - Browser (default): SpeechRecognition -> command -> reply spoken in an ElevenLabs voice
+//    (speech.ts; the browser's own voice without a key). Push to talk; it re-opens the mic
+//    by itself when it asked a yes/no.
 //  - ElevenLabs hands-free (when ELEVENLABS_ASSISTANT_AGENT_ID is set): a real voice
 //    conversation; the agent calls the `app_command` client tool for anything it needs.
 
@@ -29,16 +31,6 @@ function getSpeechRecognition(): (new () => SpeechRecognitionLike) | null {
     webkitSpeechRecognition?: new () => SpeechRecognitionLike;
   };
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
-
-function speak(text: string, onDone?: () => void) {
-  if (!('speechSynthesis' in window)) return onDone?.();
-  window.speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.rate = 1.05;
-  utterance.onend = () => onDone?.();
-  utterance.onerror = () => onDone?.();
-  window.speechSynthesis.speak(utterance);
 }
 
 type Line = { who: 'you' | 'app'; text: string };
@@ -104,7 +96,7 @@ function AssistantPanel({ assistantConfigured }: { assistantConfigured: boolean 
   useEffect(
     () => () => {
       recognitionRef.current?.stop();
-      window.speechSynthesis?.cancel();
+      stopSpeaking();
     },
     []
   );
@@ -180,7 +172,7 @@ function AssistantPanel({ assistantConfigured }: { assistantConfigured: boolean 
   function startListening() {
     const Ctor = getSpeechRecognition();
     if (!Ctor) return;
-    window.speechSynthesis?.cancel();
+    stopSpeaking();
     const recognition = new Ctor();
     recognition.lang = navigator.language || 'en-US';
     recognition.continuous = false; // one command per press; it stops when you stop talking

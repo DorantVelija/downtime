@@ -4,11 +4,22 @@ import { api, type SocialPreferences } from '../api';
 interface Step {
   key: keyof SocialPreferences;
   question: string;
-  type: 'single' | 'multi';
+  type: 'single' | 'multi' | 'about';
   options: { value: string; label: string }[];
 }
 
 const STEPS: Step[] = [
+  {
+    key: 'gender',
+    question: 'A bit about you',
+    type: 'about',
+    options: [
+      { value: 'woman', label: 'Woman' },
+      { value: 'man', label: 'Man' },
+      { value: 'nonbinary', label: 'Non-binary' },
+      { value: 'unspecified', label: 'Prefer not to say' },
+    ],
+  },
   {
     key: 'socialEnergy',
     question: 'When you spend time with people, how do you usually feel afterward?',
@@ -114,6 +125,11 @@ export function OnboardingQuiz({ onDone }: { onDone: () => void }) {
     setAnswers((a) => ({ ...a, [step.key]: value }));
   }
 
+  // Gender only suggests cycle tracking; the switch below is what counts, for anyone.
+  function selectGender(value: string) {
+    setAnswers((a) => ({ ...a, gender: value as SocialPreferences['gender'], cycleTracking: value === 'woman' }));
+  }
+
   function toggleMulti(value: string) {
     setAnswers((a) => {
       const current = (a[step.key] as string[] | undefined) ?? [];
@@ -157,7 +173,40 @@ export function OnboardingQuiz({ onDone }: { onDone: () => void }) {
         <div className="mb-6 text-lg font-medium text-neutral-900 dark:text-neutral-100">{step.question}</div>
 
         <div className="space-y-2">
-          {step.type === 'single'
+          {step.type === 'about' ? (
+            <>
+              <div className="mb-1 text-sm text-neutral-500 dark:text-neutral-400">Gender</div>
+              <div className="grid grid-cols-2 gap-2">
+                {step.options.map((opt) => (
+                  <button
+                    key={opt.value}
+                    onClick={() => selectGender(opt.value)}
+                    className={`rounded-lg border p-3 text-left text-sm ${
+                      answers.gender === opt.value
+                        ? 'border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-500 dark:bg-indigo-900/30 dark:text-indigo-200'
+                        : 'border-neutral-200 text-neutral-700 dark:border-neutral-700 dark:text-neutral-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 p-3 dark:border-neutral-700">
+                <input
+                  type="checkbox"
+                  checked={Boolean(answers.cycleTracking)}
+                  onChange={(e) => setAnswers((a) => ({ ...a, cycleTracking: e.target.checked }))}
+                  className="mt-0.5 h-4 w-4 accent-indigo-600"
+                />
+                <span className="text-sm">
+                  <span className="block text-neutral-800 dark:text-neutral-200">Track my menstrual cycle</span>
+                  <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                    Energy often shifts across the cycle; the forecast takes it into account. Turn it on or off any time in Settings.
+                  </span>
+                </span>
+              </label>
+            </>
+          ) : step.type === 'single'
             ? step.options.map((opt) => (
                 <button
                   key={opt.value}

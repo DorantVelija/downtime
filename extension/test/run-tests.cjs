@@ -210,4 +210,111 @@ test('invite: ignored once you replied, if old, or a cancellation', () => {
   assert.equal(lib.findPendingInvite([{ direction: 'in', ts: t0, text: 'did you see the email?' }], now), null);
 });
 
+test('several invites in a row are answered together; same-minute messages get different keys', () => {
+  const now = t0 + 60 * min;
+  const msgs = [
+    { direction: 'out', ts: t0 - min, text: 'hey' },
+    { direction: 'in', ts: t0, text: 'Wanna hang out lter today?' },
+    { direction: 'in', ts: t0 + 10_000, text: 'Wanna hang out today at 9pm?' },
+    { direction: 'in', ts: t0 + 20_000, text: 'ok whatever' },
+    { direction: 'in', ts: t0 + 30_000, text: 'Do you wanna hang out sunday at 3 pm?' },
+  ];
+  const all = lib.findPendingInvites(msgs, now);
+  assert.deepEqual([...all.map((m) => m.text)], ['Wanna hang out lter today?', 'Wanna hang out today at 9pm?', 'Do you wanna hang out sunday at 3 pm?']);
+  const keys = new Set(all.map((m) => lib.inviteKey('Ana', m)));
+  assert.equal(keys.size, 3);
+  assert.equal(lib.findPendingInvite(msgs, now).text, 'Do you wanna hang out sunday at 3 pm?');
+  assert.equal(lib.findPendingInvites([...msgs, { direction: 'out', ts: t0 + min, text: 'sure!' }], now).length, 0);
+});
+test('the chat-list preview and the open chat give the same key', () => {
+  const m = { ts: t0 + 15_000, text: 'Wanna hang out today at 9pm?' };
+  assert.equal(lib.inviteKey('Ana', m), lib.inviteKey('Ana', { ts: t0 + 59_000, text: 'wanna hang out today at 9pm' }));
+});
+test('youRepliedSince: only your messages from that minute on', () => {
+  const msgs = [
+    { direction: 'out', ts: t0 - 5 * min, text: 'hey' },
+    { direction: 'in', ts: t0, text: 'drinks tonight?' },
+  ];
+  assert.equal(lib.youRepliedSince(msgs, t0), false);
+  assert.equal(lib.youRepliedSince([...msgs, { direction: 'out', ts: t0 + 2 * min, text: 'sure' }], t0), true);
+});
+
+console.log('chat list (invites in chats you have not opened)');
+// A tiny stand-in for WhatsApp's list markup: enough selectors for readChatList.
+function el(tag, attrs = {}, kids = [], text) {
+  const node = { tag, attrs, children: kids };
+  node.getAttribute = (k) => (k in attrs ? attrs[k] : null);
+  Object.defineProperty(node, 'textContent', { get: () => (text !== undefined ? text : kids.map((k) => k.textContent).join('')) });
+  const all = () => kids.flatMap((k) => [k, ...k.all()]);
+  node.all = all;
+  const one = (n, sel) => {
+    const m = /^([a-z]*)(?:\[([\w-]+)(?:([*^]?=)"([^"]*)")?\])?$/.exec(sel.trim());
+    if (!m) throw new Error(`fake DOM: unsupported selector ${sel}`);
+    const [, t, a, op, v] = m;
+    if (t && n.tag !== t) return false;
+    if (!a) return true;
+    const val = n.getAttribute(a);
+    if (val === null) return false;
+    return !op || (op === '=' ? val === v : op === '*=' ? val.includes(v) : val.startsWith(v));
+  };
+  node.querySelectorAll = (sel) => all().filter((n) => sel.split(',').some((part) => one(n, part)));
+  node.querySelector = (sel) => node.querySelectorAll(sel)[0] || null;
+  return node;
+}
+const listRow = (name, preview, time, { unread = 0, group = false, mine = false } = {}) =>
+  el('div', { role: 'listitem' }, [
+    el('div', {}, [el('span', { title: name, dir: 'auto' }, [], name), el('div', {}, [], time)]),
+    el('div', {}, [
+      ...(mine ? [el('span', { 'data-icon': 'status-dblcheck' }, [], '')] : []),
+      ...(group ? [el('span', { dir: 'auto' }, [], 'Ana'), el('span', {}, [], ':')] : []),
+      el('span', { title: preview, dir: 'ltr' }, [], preview),
+      ...(unread ? [el('span', { 'aria-label': `${unread} unread message` }, [], String(unread))] : []),
+    ]),
+  ]);
+const evening = at(2026, 12, 5, 20, 0);
+const listDoc = (rows) => {
+  const pane = el('div', { id: 'pane-side' }, rows);
+  return { querySelector: (sel) => (sel === '#pane-side' ? pane : null) };
+};
+
+test('list times: 24h, 12h, midnight; "Yesterday" and future times are ignored', () => {
+  assert.equal(lib.parseListTime('19:42', evening), at(2026, 12, 5, 19, 42));
+  assert.equal(lib.parseListTime('7:42 PM', evening), at(2026, 12, 5, 19, 42));
+  assert.equal(lib.parseListTime('12:05 a.m.', evening), at(2026, 12, 5, 0, 5));
+  assert.equal(lib.parseListTime('Yesterday', evening), null);
+  assert.equal(lib.parseListTime('23:30', evening), null);
+});
+test('reads name, preview, time, unread, group and your own last message', () => {
+  const rows = lib.readChatList(
+    listDoc([
+      listRow('Ana', 'wanna grab dinner tonight at 8?', '19:42', { unread: 1 }),
+      listRow('Uni friends', 'drinks tonight?', '19:00', { unread: 3, group: true }),
+      listRow('Dorant', "let's meet at 7", '18:00', { mine: true }),
+    ]),
+    evening
+  );
+  assert.equal(rows.length, 3);
+  assert.deepEqual({ ...rows[0] }, { name: 'Ana', preview: 'wanna grab dinner tonight at 8?', ts: at(2026, 12, 5, 19, 42), unread: true, group: false, outgoing: false });
+  assert.equal(rows[1].group, true);
+  assert.equal(rows[2].outgoing, true);
+  assert.equal(rows[2].unread, false);
+});
+test('only unread 1:1 invites from today count', () => {
+  const rows = lib.readChatList(
+    listDoc([
+      listRow('Ana', 'wanna grab dinner tonight at 8?', '7:42 PM', { unread: 1 }),
+      listRow('Besart', 'are you free tomorrow?', 'Yesterday', { unread: 1 }),
+      listRow('Uni friends', 'drinks tonight?', '19:00', { unread: 3, group: true }),
+      listRow('Dorant', "let's meet at 7", '18:00', { mine: true }),
+      listRow('Petar', 'did you see the email?', '19:30', { unread: 2 }),
+      listRow('Shpresa', 'coffee later?', '19:50'),
+    ]),
+    evening
+  );
+  const inv = lib.listInvites(rows, evening);
+  assert.deepEqual([...inv.map((i) => i.chatName)], ['Ana']);
+  assert.equal(inv[0].ts, at(2026, 12, 5, 19, 42));
+});
+test('no chat list on the page -> nothing', () => assert.equal(lib.readChatList({ querySelector: () => null }).length, 0));
+
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

@@ -28,7 +28,7 @@ export async function reactToEnergy(level: number): Promise<string> {
   if (level <= 2) {
     // Running low: lighten today and tomorrow. Safe changes happen right away (with Undo)...
     const done = await autoFixWeek({ onlyDates: [dateKey(today), dateKey(tomorrow)] });
-    if (done.length) return ` I lightened the next two days: ${done.join(' ')} You can undo it from the notification.`;
+    if (done.length) return ` I lightened the next two days: ${done.map((d) => d.message).join(' ')} You can undo it from the notification.`;
     // ...otherwise suggest what needs your yes.
     const plan = planFixes({ onlyDates: [dateKey(today), dateKey(tomorrow)], maxChanges: 2 });
     if (plan.proposals.length > 0) {

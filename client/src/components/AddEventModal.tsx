@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Icon } from './Icon';
-import { api, type Person } from '../api';
+import { api, OverlapError, type Overlap, type Person } from '../api';
+
+const hm = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 export const ACTIVITY_TYPES = [
   'dinner',
@@ -67,6 +69,9 @@ export function AddEventModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [googleWarning, setGoogleWarning] = useState<string | null>(null);
+  /** The time is taken: what's there, and the nearest free time. */
+  const [overlap, setOverlap] = useState<Overlap | null>(null);
+  useEffect(() => setOverlap(null), [start, durationHours]);
 
   useEffect(() => {
     api.people().then(setPeople);
@@ -87,7 +92,7 @@ export function AddEventModal({
     setNewName('');
   }
 
-  async function handleSubmit() {
+  async function handleSubmit(opts: { at?: string; allowOverlap?: boolean } = {}) {
     if (!title.trim()) {
       setError('Give it a title.');
       return;
@@ -97,8 +102,12 @@ export function AddEventModal({
     try {
       const newIds = await Promise.all(pendingNames.map((name) => api.createPerson({ display_name: name })));
       const allIds = [...selectedIds, ...newIds.map((n) => n.id)];
-
-      const startDate = new Date(start);
+      // Created once: a retry after "that time is taken" mustn't add them twice.
+      if (newIds.length) {
+        setSelectedIds(allIds);
+        setPendingNames([]);
+      }
+      const startDate = new Date(opts.at ?? start);
       const endDate = new Date(startDate.getTime() + durationHours * 3_600_000);
       const created = await api.createEvent({
         title: title.trim(),
@@ -108,6 +117,7 @@ export function AddEventModal({
         is_work: isWork,
         group_size: allIds.length + 1,
         person_ids: allIds,
+        allow_overlap: opts.allowOverlap,
       });
       onCreated();
 
@@ -119,8 +129,9 @@ export function AddEventModal({
       } else {
         onClose();
       }
-    } catch {
-      setError('Could not save that event.');
+    } catch (err) {
+      if (err instanceof OverlapError) setOverlap(err.overlap);
+      else setError('Could not save that event.');
       setSubmitting(false);
     }
   }
@@ -229,6 +240,36 @@ export function AddEventModal({
         </div>
 
         {error && <div className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</div>}
+        {overlap && (
+          <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-900/30 dark:text-amber-200">
+            <div>
+              That overlaps with <b>{overlap.clash.title}</b> ({hm(overlap.clash.start)}–{hm(overlap.clash.end)}).
+              {overlap.suggestion ? ` ${hm(overlap.suggestion.start)} is free.` : ' The day has no free time around it.'}
+            </div>
+            <div className="mt-2 flex gap-2">
+              {overlap.suggestion && (
+                <button
+                  disabled={submitting}
+                  onClick={() => {
+                    const at = overlap.suggestion!.start;
+                    setStart(toLocalInputValue(new Date(at)));
+                    handleSubmit({ at });
+                  }}
+                  className="rounded-md bg-neutral-900 px-3 py-1 font-medium text-white dark:bg-white dark:text-neutral-900"
+                >
+                  Move to {hm(overlap.suggestion.start)}
+                </button>
+              )}
+              <button
+                disabled={submitting}
+                onClick={() => handleSubmit({ allowOverlap: true })}
+                className="rounded-md border border-amber-300 px-3 py-1 dark:border-amber-700"
+              >
+                Add anyway
+              </button>
+            </div>
+          </div>
+        )}
         {googleWarning && (
           <div className="mb-3 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/30 p-2 text-xs text-amber-700 dark:text-amber-300">
             Saved here, but couldn't add it to Google Calendar: {googleWarning}
@@ -240,7 +281,7 @@ export function AddEventModal({
             {googleWarning ? 'Close' : 'Cancel'}
           </button>
           <button
-            onClick={handleSubmit}
+            onClick={() => handleSubmit()}
             disabled={submitting || Boolean(googleWarning)}
             className="flex-1 rounded-md bg-neutral-900 dark:bg-white dark:text-neutral-900 py-2 text-sm font-medium text-white hover:bg-neutral-700 dark:hover:bg-neutral-200 disabled:opacity-50"
           >

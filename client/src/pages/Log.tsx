@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '../components/Icon';
-import { api, type EventWithPrediction } from '../api';
+import { api, deleteTellsText, type EventWithPrediction } from '../api';
 import { emitOpenRating } from '../appEvents';
 
 export function Log() {
@@ -31,7 +31,8 @@ export function Log() {
   }
 
   async function handleDelete(e: EventWithPrediction) {
-    if (!window.confirm(`Delete "${e.title}"? This also removes it from Google Calendar if it's synced there.`)) return;
+    const tells = deleteTellsText(e);
+    if (!window.confirm(`Delete "${e.title}"? This also removes it from Google Calendar if it's synced there.${tells ? `\n\n${tells}` : ''}`)) return;
     await api.deleteEvent(e.id);
     refresh();
   }

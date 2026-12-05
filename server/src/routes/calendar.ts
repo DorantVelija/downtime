@@ -48,7 +48,7 @@ calendarRouter.post('/sync', async (req, res) => {
     const result = await syncGoogleCalendar(from, to);
     const autopilot = await runAutopilot();
     const { autoFixWeek } = await import('../assistant/fixWeek.js');
-    const fixed = await autoFixWeek().catch(() => [] as string[]);
+    const fixed = (await autoFixWeek().catch(() => [])).map((d) => d.message);
     res.json({ ...result, autopilot, fixed });
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : String(err) });

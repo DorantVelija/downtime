@@ -1,0 +1,52 @@
+{
+  "expo": {
+    "name": "Downtime",
+    "slug": "downtime",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.downtime.companion",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Scan the pairing code from Downtime on your computer.",
+        "NSMicrophoneUsageDescription": "Talk to Downtime: add plans, rate them, ask about your week."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#0a0a0a",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "app.downtime.companion"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "scheme": "downtime",
+    "backgroundColor": "#0a0a0a",
+    "plugins": [
+      [
+        "expo-notifications",
+        {}
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Scan the pairing code from Downtime on your computer.",
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Talk to Downtime: add plans, rate them, ask about your week."
+        }
+      ]
+    ]
+  }
+}

@@ -170,61 +170,120 @@ var DowntimePanel = (function () {
       setBody('<div class="muted">Loading…</div>');
       const d = await opts.api(`/plan/day/${date}`).catch(() => null);
       if (!d) return setBody('<div class="msg err">Couldn’t load that day.</div>');
+      const pct = (v) => (v > 0 ? `+${v}%` : v < 0 ? `−${-v}%` : '0%');
+      const hm = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      const rows = [
+        ...d.items.map((it) => ({ start: it.start, title: it.title, cost: it.cost })),
+        ...d.blocks.map((b) => ({ start: b.start, title: 'Recharge time', cost: null })),
+      ].sort((a, b) => a.start.localeCompare(b.start));
       setBody(
-        `<div class="msg"><b>${esc(d.label.charAt(0).toUpperCase() + d.label.slice(1))}: ${d.startBattery}% → ${d.endBattery}%</b></div>` +
-          d.why.map((w) => `<div class="muted" style="margin-bottom:4px">${esc(w)}</div>`).join('')
+        `<div class="msg"><b>${esc(d.label.charAt(0).toUpperCase() + d.label.slice(1))}: ${d.startBattery}% → ${d.endBattery}%</b><br>` +
+          `<span class="muted">Plans ${pct(d.planEffect)} · Free time +${d.restEffect}% · Mandatory ${d.mandatoryHours}h</span></div>` +
+          `<div style="margin-bottom:4px">${esc(d.verdict)}</div>` +
+          (d.note ? `<div class="muted" style="margin-bottom:6px">${esc(d.note)}</div>` : '') +
+          rows
+            .map(
+              (r) =>
+                `<div class="muted" style="display:flex;gap:8px;margin-top:3px"><span style="width:58px;flex:none">${esc(hm(r.start))}</span><span style="flex:1">${esc(r.title)}</span>${
+                  r.cost === null ? '' : `<span>${pct(-r.cost)}</span>`
+                }</div>`
+            )
+            .join('')
       );
     }
 
+    // Each change asks "Sure?" first, showing the exact WhatsApp message the people on the
+    // plan will get. The safe ones (your own plans, nobody else on them) are already made
+    // when this opens, if "Fix overbooked days for me" is on, with Undo.
     async function showFixWeek() {
       setBody('<div class="muted">Simulating every option…</div>');
-      const plan = await opts.api('/plan/fix-week').catch(() => null);
+      const plan = await opts.api('/plan/fix-week', 'POST', {}).catch(() => null);
       if (!plan) return setBody('<div class="msg err">Couldn’t build a plan.</div>');
+      const names = (xs) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+      const verb = { cancel: 'Cancel', move: 'Move', shorten: 'Shorten' };
+      const made = (plan.done || [])
+        .map((d, i) => `<div class="item"><span class="tag">done</span>${esc(d.message)}<div class="acts"><button class="btn" data-undo="${i}">Undo</button></div></div>`)
+        .join('');
       const items = plan.proposals
         .map(
-          (p, i) => `<div class="item"><span class="tag">${esc(p.action)}</span>${esc(p.summary.replace(/ \(Has other invitees[^)]*\)/, ''))}
+          (p, i) => `<div class="item"><span class="tag">${esc(p.action)}</span>${esc(p.summary.replace(/ \((Has other invitees|It has invitees)[^)]*\)/, ''))}
             <div class="acts">${
               p.canApply
-                ? `<button class="btn" data-apply="${i}">${p.action === 'cancel' ? 'Cancel it…' : p.action === 'move' ? 'Move it' : 'Shorten it'}</button>`
-                : '<span class="muted">Change it with the others in Calendar.</span>'
+                ? `<button class="btn" data-apply="${i}">${verb[p.action]}${(p.people || []).length ? ` &amp; tell ${esc(names(p.people))}` : ' it'}…</button>`
+                : '<span class="muted">It has invitees Downtime can’t message: change it with them in Calendar.</span>'
             }</div></div>`
         )
         .join('');
-      const safe = plan.proposals.filter((p) => p.canApply && p.action !== 'cancel');
+      const doable = plan.proposals.filter((p) => p.canApply);
       setBody(
-        `<div class="msg">${esc(plan.message)}</div>` +
-          (safe.length > 1 ? `<div class="acts" style="margin:0 0 8px"><button class="btn primary" data-all>Do all ${safe.length} safe changes</button></div>` : '') +
+        (made ? `<div class="msg">Done for you (only your own plans):</div>${made}` : '') +
+          `<div class="msg">${esc(made && !plan.proposals.length ? 'That was all it needed.' : plan.message)}</div>` +
+          (doable.length > 1 ? `<div class="acts" style="margin:0 0 8px"><button class="btn primary" data-all>Fix all ${doable.length}…</button></div>` : '') +
           items
       );
-      const all = body().querySelector('[data-all]');
-      if (all) {
-        all.onclick = async () => {
-          all.setAttribute('disabled', '');
-          all.textContent = 'Applying…';
-          const msgs = [];
-          for (const p of safe) msgs.push((await opts.api('/plan/apply', 'POST', p).catch(() => ({ message: '' }))).message);
-          setBody(`<div class="msg">${esc(msgs.filter(Boolean).join(' '))}</div>`);
-          refresh().then(() => toast('Done'));
-        };
-      }
+      if (made) refresh();
       body()
-        .querySelectorAll('[data-apply]')
+        .querySelectorAll('[data-undo]')
         .forEach((btn) => {
           btn.onclick = async () => {
-            // Moving or shortening is easy to undo, so one tap. Cancelling asks first.
-            const isCancel = plan.proposals[Number(btn.dataset.apply)].action === 'cancel';
-            if (isCancel && btn.dataset.confirm !== '1') {
-              btn.dataset.confirm = '1';
-              btn.textContent = 'Sure? Tap again';
-              btn.classList.add('primary');
-              return;
-            }
             btn.setAttribute('disabled', '');
-            const r = await opts.api('/plan/apply', 'POST', plan.proposals[Number(btn.dataset.apply)]);
+            const d = plan.done[Number(btn.dataset.undo)];
+            const r = await opts.api('/plan/undo', 'POST', { eventId: d.eventId, start: d.start, end: d.end }).catch(() => ({ message: 'Couldn’t undo it.' }));
             btn.parentElement.innerHTML = `<span class="muted">${esc(r.message)}</span>`;
             refresh().then(() => toast(r.message));
           };
         });
+      /** Replaces `box`'s content with a question, Yes / No. Yes runs `go`; No puts it back. */
+      const confirmIn = (box, html, yesLabel, go) => {
+        const before = box.innerHTML;
+        box.innerHTML = `<div class="msg">${html}</div><div style="display:flex;gap:6px"><button class="btn primary" data-yes>${esc(yesLabel)}</button><button class="btn" data-no>No</button></div>`;
+        box.querySelector('[data-no]').onclick = () => {
+          box.innerHTML = before;
+          wire();
+        };
+        box.querySelector('[data-yes]').onclick = async (e) => {
+          e.target.setAttribute('disabled', '');
+          e.target.textContent = 'Doing it…';
+          await go();
+        };
+      };
+      const wire = () => {
+        const all = body().querySelector('[data-all]');
+        if (all) {
+          all.onclick = () => {
+            const everyone = [...new Set(doable.flatMap((p) => p.people || []))];
+            confirmIn(
+              all.parentElement,
+              `Make all ${doable.length} changes?${doable.some((p) => p.action === 'cancel') ? ' Cancelled plans get parked, not lost.' : ''}${
+                everyone.length ? ` ${esc(names(everyone))} will get a WhatsApp message (shown when you tap each change).` : ''
+              }`,
+              'Yes, make them',
+              async () => {
+                const msgs = [];
+                for (const p of doable) msgs.push((await opts.api('/plan/apply', 'POST', p).catch(() => ({ message: '' }))).message);
+                setBody(`<div class="msg">${esc(msgs.filter(Boolean).join(' '))}</div>`);
+                refresh().then(() => toast('Done'));
+              }
+            );
+          };
+        }
+        body()
+          .querySelectorAll('[data-apply]')
+          .forEach((btn) => {
+            btn.onclick = () => {
+              const p = plan.proposals[Number(btn.dataset.apply)];
+              const q = p.action === 'cancel' ? `Cancel ${esc(p.title)}? It gets parked, not lost.` : `${verb[p.action]} ${esc(p.title)}?`;
+              const msgs = (p.messages || []).map((m) => `<br />${esc(m.name)} gets on WhatsApp: <i>“${esc(m.text)}”</i>`).join('');
+              const box = btn.parentElement;
+              confirmIn(box, q + msgs, `Yes, ${verb[p.action].toLowerCase()} it${(p.messages || []).length ? ' and send' : ''}`, async () => {
+                const r = await opts.api('/plan/apply', 'POST', p).catch(() => ({ message: 'Couldn’t make that change.' }));
+                box.innerHTML = `<span class="muted">${esc(r.message)}</span>`;
+                refresh().then(() => toast(r.message));
+              });
+            };
+          });
+      };
+      wire();
     }
 
     function speak(text) {
