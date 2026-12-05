@@ -1,0 +1,51 @@
+import { Router } from 'express';
+import { db } from './db/client.js';
+
+export type NotificationKind = 'nudge' | 'autopilot' | 'briefing' | 'suggestion' | 'checkin';
+
+/** What a notification's button does in the app. */
+export type NotificationAction =
+  | { type: 'fix_week' }
+  | { type: 'restore'; parkedId: number; date: string }
+  | { type: 'energy' }
+  | { type: 'undo'; eventId: number; start: string; end: string }
+  | { type: 'invite'; personName: string; draft: string };
+
+/** Records something the app did or wants from the user. With a dedupe key, the same
+ * notification is never stored twice (e.g. one nudge per event, even across restarts).
+ * Returns true if a new notification was created. */
+export function notify(
+  kind: NotificationKind,
+  title: string,
+  body: string | null = null,
+  opts: { eventId?: number | null; dedupeKey?: string; action?: NotificationAction } = {}
+): boolean {
+  const result = db
+    .prepare(
+      `INSERT OR IGNORE INTO notifications (kind, event_id, title, body, dedupe_key, action)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(kind, opts.eventId ?? null, title, body, opts.dedupeKey ?? null, opts.action ? JSON.stringify(opts.action) : null);
+  return result.changes > 0;
+}
+
+export const notificationsRouter = Router();
+
+// POST /api/notifications/briefing — show today's briefing now (same text as the 08:00 one)
+notificationsRouter.post('/briefing', async (_req, res) => {
+  const { buildBriefing } = await import('./assistant/planner.js');
+  const b = buildBriefing('morning');
+  notify('briefing', b.title, b.body);
+  res.json(b);
+});
+
+// GET /api/notifications?after=<id> — the client polls this and shows new ones as toasts /
+// browser notifications. Without `after`, returns the latest 30 (activity feed).
+notificationsRouter.get('/', (req, res) => {
+  const after = req.query.after !== undefined ? Number(req.query.after) : null;
+  const rows =
+    after !== null && !Number.isNaN(after)
+      ? db.prepare('SELECT * FROM notifications WHERE id > ? ORDER BY id ASC LIMIT 50').all(after)
+      : db.prepare('SELECT * FROM notifications ORDER BY id DESC LIMIT 30').all();
+  res.json(rows);
+});
