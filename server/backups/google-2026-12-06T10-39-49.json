@@ -1,0 +1,323 @@
+[
+  {
+    "id": "a029pmee2e6rfsoa7hquqnlhp4",
+    "summary": "🔋 Recharge time",
+    "start": {
+      "dateTime": "2026-12-08T16:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-08T19:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "\"Team offsite\" is predicted to drain more than a full battery.\n\nAdded automatically by Social Battery Calendar. Delete it here or in the app to opt out; the app won't add it back."
+  },
+  {
+    "id": "2mum4v7ddfbnegp7uob4p3neoo",
+    "summary": "Downtime: a show or a game",
+    "start": {
+      "dateTime": "2026-12-06T15:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-06T16:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "Jovan (manager) tends to be draining for you. Recharge idea: a show or a game.\n\nAdded automatically by Downtime. Delete it here or in the app to opt out; the app won't add it back."
+  },
+  {
+    "id": "sh12ret8hc6cliplfn7ntumlfc",
+    "summary": "Dinner with Ana",
+    "start": {
+      "dateTime": "2026-12-11T19:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-11T20:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    }
+  },
+  {
+    "id": "i9nko3glk11318li2b0bkplrmg",
+    "summary": "Downtime: a show or a game",
+    "start": {
+      "dateTime": "2026-12-05T22:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-06T00:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "Saturday is forecast to end at 32% battery, so the evening is protected.\n\nAdded automatically by Downtime. Delete it here or in the app to opt out; the app won't add it back."
+  },
+  {
+    "id": "ff52d7qggd9ge9e6fh1q0jf5eg",
+    "summary": "Meeting with Dorant",
+    "start": {
+      "dateTime": "2026-12-07T19:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-07T20:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    }
+  },
+  {
+    "id": "s7trdmnaf5a9oiahe2uckdle4g",
+    "summary": "fcghcn",
+    "start": {
+      "dateTime": "2026-12-05T15:04:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-05T16:04:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    }
+  },
+  {
+    "id": "kt9082iresad173bhul4q0ccio",
+    "summary": "Downtime: a show or a game",
+    "start": {
+      "dateTime": "2026-12-05T21:30:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-05T23:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "\"Dinner with Arbresha and Besart\" is predicted to drain ~55% of your battery. Recharge idea: a show or a game.\n\nAdded automatically by Downtime. Delete it here or in the app to opt out; the app won't add it back."
+  },
+  {
+    "id": "34u39r6698e6fa7af4k5jton5k",
+    "summary": "Dinner with Anna",
+    "start": {
+      "dateTime": "2026-12-08T20:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-08T22:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    }
+  },
+  {
+    "id": "610isf8jkaitiekarts3gksrfg",
+    "summary": "Errands",
+    "start": {
+      "dateTime": "2026-12-08T20:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-08T21:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    }
+  },
+  {
+    "id": "keoh6876hqmgttaj25n32j7od8",
+    "summary": "Dinner with Aaron",
+    "start": {
+      "dateTime": "2026-12-10T21:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-10T22:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    }
+  },
+  {
+    "id": "7lu3nma0ubj6quehaa5h9tfsrc",
+    "summary": "Meet +389 71 567 191",
+    "start": {
+      "dateTime": "2026-12-06T21:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-06T22:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    }
+  },
+  {
+    "id": "33nqv2fmj0rr77s623rs6o6f20",
+    "summary": "Dinner with Arbresha and Besart",
+    "start": {
+      "dateTime": "2026-12-05T19:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-05T21:30:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "With Arbresha, Besart. Added by Downtime."
+  },
+  {
+    "id": "ul5bohhss0ke65dpm08du07d8s",
+    "summary": "Lecture at uni",
+    "start": {
+      "dateTime": "2026-12-06T09:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-06T11:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "Added by Downtime."
+  },
+  {
+    "id": "eb2rulstbfp9bo2020lvgp826s",
+    "summary": "1:1 with Jovan",
+    "start": {
+      "dateTime": "2026-12-06T14:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-06T15:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "With Jovan (manager). Added by Downtime."
+  },
+  {
+    "id": "moad942rlvee8kjnkiibn6dsgg",
+    "summary": "Gym session",
+    "start": {
+      "dateTime": "2026-12-07T07:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-07T08:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "Added by Downtime."
+  },
+  {
+    "id": "cdfr86vtk1t3i02828m0lvdud8",
+    "summary": "Call with Blerina",
+    "start": {
+      "dateTime": "2026-12-07T18:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-07T19:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "With Blerina. Added by Downtime."
+  },
+  {
+    "id": "1euhjumvnol3la4oigcgk43m78",
+    "summary": "Team offsite",
+    "start": {
+      "dateTime": "2026-12-08T10:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-08T16:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "With Jovan (manager), Petar. Added by Downtime."
+  },
+  {
+    "id": "3p9qi4cj778t72npktgjiip0dg",
+    "summary": "Chores at home",
+    "start": {
+      "dateTime": "2026-12-08T11:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-08T12:30:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "Added by Downtime."
+  },
+  {
+    "id": "bg5vrg7cqhepn60dspqdnkdd48",
+    "summary": "Coffee with Arbresha",
+    "start": {
+      "dateTime": "2026-12-11T10:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-11T11:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "With Arbresha. Added by Downtime."
+  },
+  {
+    "id": "ic7brjchkkvbogcvd3vrtb5jhk",
+    "summary": "Family dinner with Shpresa",
+    "start": {
+      "dateTime": "2026-12-07T16:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-07T18:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "With Shpresa. Added by Downtime."
+  },
+  {
+    "id": "tb69fjcc9dm3nboin9f97d7s8k",
+    "summary": "Downtime: a show or a game",
+    "start": {
+      "dateTime": "2026-12-08T22:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-08T23:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "\"Dinner with Anna\" is predicted to drain ~43% of your battery. Recharge idea: a show or a game.\n\nAdded automatically by Downtime. Delete it here or in the app to opt out; the app won't add it back."
+  },
+  {
+    "id": "12qg3pu35405e9e0usvsr2v2eg",
+    "summary": "Downtime: a show or a game",
+    "start": {
+      "dateTime": "2026-12-09T19:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-09T21:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "Wednesday is forecast to end at 35% battery, so the evening is protected.\n\nAdded automatically by Downtime. Delete it here or in the app to opt out; the app won't add it back."
+  },
+  {
+    "id": "kpi07cq7uft12frtiq86q4cf80",
+    "summary": "Downtime: a show or a game",
+    "start": {
+      "dateTime": "2026-12-10T22:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-10T23:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "Thursday is forecast to end at 37% battery, so the evening is protected. Recharge idea: a show or a game.\n\nAdded automatically by Downtime. Delete it here or in the app to opt out; the app won't add it back."
+  },
+  {
+    "id": "cjpdb57iv1qlstq2o1hip6lhhg",
+    "summary": "Downtime: a show or a game",
+    "start": {
+      "dateTime": "2026-12-11T20:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-11T22:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "description": "Friday is forecast to end at 35% battery, so the evening is protected. Recharge idea: a show or a game.\n\nAdded automatically by Downtime. Delete it here or in the app to opt out; the app won't add it back."
+  },
+  {
+    "id": "vl00spah1am99pibd3fn4ribq4",
+    "summary": "University",
+    "start": {
+      "dateTime": "2026-12-07T09:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "end": {
+      "dateTime": "2026-12-07T12:00:00+01:00",
+      "timeZone": "Europe/Belgrade"
+    },
+    "recurrence": [
+      "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+    ],
+    "description": "A routine from Downtime. Change or remove it in the app (Settings → Routines)."
+  }
+]

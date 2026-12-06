@@ -368,6 +368,48 @@ export function saveWellness(date: string, source: string, f: WellnessFields): v
   );
 }
 
+/** "2026-12-05 19:00:00 +0100" (Health Auto Export), ISO, or epoch ms -> ISO (UTC). */
+function toIso(v: unknown): string | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return new Date(v).toISOString();
+  if (typeof v !== 'string' || !v.trim()) return null;
+  let t = v.trim();
+  const m = t.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*([+-]\d{2}):?(\d{2})$/);
+  if (m) t = `${m[1]}T${m[2]}${m[3]}:${m[4]}`;
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+/** Heart readings through the day: heart rate (bpm) and/or HRV (ms). Returns how many were saved. */
+export function saveHeartSamples(source: string, samples: { at: unknown; bpm?: unknown; hrv?: unknown }[]): number {
+  const put = db.prepare(
+    `INSERT INTO heart_samples (at, source, bpm, hrv) VALUES (?, ?, ?, ?)
+     ON CONFLICT(at, source) DO UPDATE SET bpm = COALESCE(excluded.bpm, heart_samples.bpm), hrv = COALESCE(excluded.hrv, heart_samples.hrv)`
+  );
+  let n = 0;
+  for (const x of samples) {
+    const at = toIso(x.at);
+    const bpm = x.bpm === undefined || x.bpm === null || x.bpm === '' ? null : Number(x.bpm);
+    const hrv = x.hrv === undefined || x.hrv === null || x.hrv === '' ? null : Number(x.hrv);
+    if (!at || ((bpm === null || !Number.isFinite(bpm)) && (hrv === null || !Number.isFinite(hrv)))) continue;
+    put.run(at, source, bpm !== null && Number.isFinite(bpm) ? bpm : null, hrv !== null && Number.isFinite(hrv) ? hrv : null);
+    n += 1;
+  }
+  return n;
+}
+
+/** Phone screen minutes per local hour of one day ({"21": 25, "22": 40}). */
+export function saveScreenHours(date: string, source: string, hours: Record<string, unknown>): void {
+  const put = db.prepare(
+    `INSERT INTO screen_hours (date, hour, source, minutes) VALUES (?, ?, ?, ?)
+     ON CONFLICT(date, hour, source) DO UPDATE SET minutes = excluded.minutes`
+  );
+  for (const [h, m] of Object.entries(hours ?? {})) {
+    const hour = Number(h);
+    const minutes = Number(m);
+    if (Number.isInteger(hour) && hour >= 0 && hour <= 23 && Number.isFinite(minutes) && minutes >= 0) put.run(date, hour, source, Math.min(60, minutes));
+  }
+}
+
 const SIMPLE_KEYS: Record<string, keyof WellnessFields> = {
   sleepHours: 'sleep_hours',
   sleep_hours: 'sleep_hours',
@@ -392,6 +434,13 @@ const SIMPLE_KEYS: Record<string, keyof WellnessFields> = {
  * { data: { metrics: [ { name: "sleep_analysis", data: [ { date, totalSleep|asleep|qty } ] }, ... ] } } */
 function importHealthAutoExport(body: { data?: { metrics?: { name: string; units?: string; data?: Record<string, unknown>[] }[] } }): number {
   const byDate: Record<string, WellnessFields & { _hr?: number[]; _hrv?: number[] }> = {};
+  // Each heart reading with its time, for "how did that plan feel" estimates.
+  const samples: { at: unknown; bpm?: unknown; hrv?: unknown }[] = [];
+  for (const metric of body.data?.metrics ?? []) {
+    if (metric.name === 'heart_rate') for (const pt of metric.data ?? []) samples.push({ at: pt.date, bpm: pt.Avg ?? pt.avg ?? pt.qty });
+    if (metric.name === 'heart_rate_variability') for (const pt of metric.data ?? []) samples.push({ at: pt.date, hrv: pt.qty });
+  }
+  saveHeartSamples('health_auto_export', samples);
   const day = (d: unknown) => String(d ?? '').slice(0, 10);
   for (const metric of body.data?.metrics ?? []) {
     for (const point of metric.data ?? []) {
@@ -449,7 +498,18 @@ wellbeingRouter.post('/import', (req, res) => {
       const col = SIMPLE_KEYS[k];
       if (col && v !== null && v !== '' && Number.isFinite(Number(v))) fields[col] = Number(v);
     }
-    saveWellness(date, typeof item.source === 'string' ? item.source.slice(0, 40) : 'import', fields);
+    const source = typeof item.source === 'string' ? item.source.slice(0, 40) : 'import';
+    saveWellness(date, source, fields);
+    // Readings through the day: "heartRate": [{ "at": "...", "bpm": 88 }], "hrvSamples":
+    // [{ "at": "...", "ms": 41 }], or "samples": [{ "at", "bpm", "hrv" }].
+    const list = (v: unknown) => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
+    saveHeartSamples(source, [
+      ...list(item.samples).map((x) => ({ at: x.at ?? x.date ?? x.time, bpm: x.bpm, hrv: x.hrv })),
+      ...list(item.heartRate).map((x) => ({ at: x.at ?? x.date ?? x.time, bpm: x.bpm ?? x.qty ?? x.value })),
+      ...list(item.hrvSamples).map((x) => ({ at: x.at ?? x.date ?? x.time, hrv: x.ms ?? x.hrv ?? x.qty ?? x.value })),
+    ]);
+    // Phone screen time per hour: "screenTimeByHour": { "21": 25, "22": 40 }.
+    if (item.screenTimeByHour && typeof item.screenTimeByHour === 'object') saveScreenHours(date, source, item.screenTimeByHour as Record<string, unknown>);
     days += 1;
   }
   res.json({ ok: true, days });
@@ -490,9 +550,57 @@ const DEMO_TODAY: Record<'rough' | 'normal' | 'great', WellnessFields> = {
   great: { sleep_hours: 8.3, steps: 11200, resting_hr: 57, hrv: 56, medication_taken: 2, medication_scheduled: 2, cycle_day: 11, cycle_length: 28, phone_screen_minutes: 110, phone_before_bed_minutes: 5 },
 };
 
+/** Demo readings so "We think this one cost you ~30%" has something to go on: heart rate and
+ * HRV every 10 minutes during your plans of the last 3 days (higher for draining ones),
+ * evening phone use for two weeks, and a long scroll after the most draining recent plan. */
+async function fillDemoSignals(clear: boolean): Promise<void> {
+  db.prepare("DELETE FROM heart_samples WHERE source = 'demo'").run();
+  db.prepare("DELETE FROM screen_hours WHERE source = 'demo'").run();
+  if (clear) return;
+  const { predictEventCost, getAttendeeIds } = await import('./scoring/costModel.js');
+  const wobble = (i: number, amp: number) => Math.round(Math.sin(i * 2.3) * amp * 10) / 10;
+  for (let back = 14; back >= 0; back--) {
+    const d = new Date();
+    d.setDate(d.getDate() - back);
+    const hours: Record<string, number> = {};
+    for (let h = 8; h <= 23; h++) {
+      if (back === 0 && h > new Date().getHours()) break;
+      hours[String(h)] = Math.max(0, Math.round((h >= 20 ? 14 : 6) + wobble(back * 24 + h, 4)));
+    }
+    saveScreenHours(dateKey(d), 'demo', hours);
+  }
+  const now = new Date();
+  const events = db
+    .prepare("SELECT * FROM events WHERE end <= ? AND start >= ? AND source != 'routine' AND activity_type != 'sleep' ORDER BY start")
+    .all(now.toISOString(), new Date(now.getTime() - 3 * 86_400_000).toISOString()) as Parameters<typeof predictEventCost>[0][];
+  let worst: { end: string; cost: number } | null = null;
+  for (const e of events) {
+    const cost = predictEventCost(e, getAttendeeIds(e.id)).predictedCost;
+    if (!worst || cost > worst.cost) worst = { end: e.end, cost };
+    const samples: { at: string; bpm: number; hrv: number }[] = [];
+    for (let t = new Date(e.start).getTime(), i = 0; t <= new Date(e.end).getTime(); t += 10 * 60_000, i++) {
+      samples.push({
+        at: new Date(t).toISOString(),
+        bpm: Math.round(60 + Math.max(-4, Math.min(28, cost * 0.45)) + wobble(i + e.id, 3)),
+        hrv: Math.round(50 - Math.max(-5, Math.min(22, cost * 0.35)) + wobble(i + e.id * 7, 3)),
+      });
+    }
+    saveHeartSamples('demo', samples);
+  }
+  if (worst && worst.cost >= 20) {
+    const end = new Date(worst.end);
+    for (const add of [0, 1]) {
+      const h = new Date(end.getTime() + add * 3_600_000);
+      if (h > now) break;
+      saveScreenHours(dateKey(h), 'demo', { [String(h.getHours())]: 38 });
+    }
+  }
+}
+
 wellbeingRouter.post('/demo', async (req, res) => {
   const scenario = String((req.body as { scenario?: string }).scenario ?? 'normal');
   db.prepare("DELETE FROM wellness_daily WHERE source = 'demo'").run();
+  await fillDemoSignals(scenario === 'clear');
   if (scenario !== 'clear') {
     const cycle = Boolean(getPreferences().cycleTracking);
     const picked = DEMO_TODAY[(scenario in DEMO_TODAY ? scenario : 'normal') as keyof typeof DEMO_TODAY];

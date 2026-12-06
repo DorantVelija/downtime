@@ -2,7 +2,7 @@
 import { notify } from '../notifications.js';
 import { dateKey } from '../routines/materialize.js';
 import { dayWord } from './planner.js';
-import { planFixes, listParked, bestRestoreDay, autoFixWeek } from './fixWeek.js';
+import { planFixes, listParked, bestRestoreDay, autoFixWeek, restorePreview } from './fixWeek.js';
 import { runAutopilot } from '../autopilot/recovery.js';
 
 export async function reactToEnergy(level: number): Promise<string> {
@@ -16,9 +16,11 @@ export async function reactToEnergy(level: number): Promise<string> {
     for (const p of listParked()) {
       const best = bestRestoreDay(p, 3);
       if (!best) continue;
-      notify('suggestion', `Feeling good: bring back ${p.title}?`, `${dayWord(best.date)} would still end around ${best.after}%.`, {
+      const pre = restorePreview(p, best.date);
+      const who = pre?.messages.length ? ` ${pre.messages.map((m) => m.name).join(' and ')} would get the new time:` : '';
+      notify('suggestion', `Feeling good: bring back ${p.title}?`, `${dayWord(best.date)} would still end around ${best.after}%.${who}`, {
         dedupeKey: `restore-${p.id}-${dateKey(today)}`,
-        action: { type: 'restore', parkedId: p.id, date: best.date },
+        action: { type: 'restore', parkedId: p.id, date: best.date, start: pre?.start, messages: pre?.messages },
       });
       return ` You've got energy: want ${p.title} back on ${dayWord(best.date)}? Say "bring back ${p.title.toLowerCase()}".`;
     }

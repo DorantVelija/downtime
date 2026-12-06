@@ -58,6 +58,43 @@ addColumnIfMissing('wellness_daily', 'cycle_length', 'INTEGER');
 // Google events: 1 if you organize it (your own), 0 if someone else does. Deleting your own
 // tells the people from your chats; someone else cancelling theirs doesn't.
 addColumnIfMissing('events', 'organizer_self', 'INTEGER');
+// What each recovery block suggested ('nature' = a walk outside...), so the app can learn which
+// recharge works for you, and 'rain' when the weather changed it.
+addColumnIfMissing('recovery_blocks', 'method', 'TEXT');
+// The routine's repeating event on Google Calendar (calendar/routineSync.ts).
+addColumnIfMissing('routines', 'google_event_id', 'TEXT');
+// Presentation demo data (demo/presentation.ts): removed again by "Clear demo data".
+addColumnIfMissing('events', 'demo', 'INTEGER NOT NULL DEFAULT 0');
+addColumnIfMissing('people', 'demo', 'INTEGER NOT NULL DEFAULT 0');
+addColumnIfMissing('parked_plans', 'demo', 'INTEGER NOT NULL DEFAULT 0');
+addColumnIfMissing('routines', 'demo', 'INTEGER NOT NULL DEFAULT 0');
+// The signed-in Google account, remembered across Disconnect: signing in with another one
+// starts fresh (routes/calendar.ts).
+try {
+  const t = db.prepare('SELECT connected_email FROM google_tokens WHERE id = 1').get() as { connected_email: string | null } | undefined;
+  if (t?.connected_email) db.prepare("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('account_email', ?)").run(t.connected_email);
+} catch {
+  // no tokens table yet
+}
+addColumnIfMissing('recovery_blocks', 'weather_note', 'TEXT');
+// 1 = you confirmed the app's estimate with one tap ("We think this cost you ~30%. Right?").
+addColumnIfMissing('ratings', 'inferred', 'INTEGER NOT NULL DEFAULT 0');
+// Blocks made before the method was stored: read it from the reason ("Recharge idea: a nap.").
+{
+  const labels: Record<string, string> = {
+    'alone time': 'alone_time',
+    'a nap': 'sleep',
+    'a workout': 'exercise',
+    'a walk outside': 'nature',
+    'a show or a game': 'screen_time',
+    'something creative': 'creative',
+  };
+  const rows = db.prepare("SELECT id, reason FROM recovery_blocks WHERE method IS NULL AND reason LIKE '%Recharge idea: %'").all() as { id: number; reason: string }[];
+  for (const r of rows) {
+    const m = labels[(r.reason.match(/Recharge idea: ([^.(]+)/)?.[1] ?? '').trim()];
+    if (m) db.prepare('UPDATE recovery_blocks SET method = ? WHERE id = ?').run(m, r.id);
+  }
+}
 
 // One-time cleanup for databases hit by the old routine backfill bug: opening the Log tab
 // materialized routines 30 days into the past (even before the routine existed), which

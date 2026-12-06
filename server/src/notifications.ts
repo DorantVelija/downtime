@@ -6,7 +6,10 @@ export type NotificationKind = 'nudge' | 'autopilot' | 'briefing' | 'suggestion'
 /** What a notification's button does in the app. */
 export type NotificationAction =
   | { type: 'fix_week' }
-  | { type: 'restore'; parkedId: number; date: string }
+  /** A parked plan fits again; `messages`: what each person on it would get. */
+  | { type: 'restore'; parkedId: number; date: string; start?: string; messages?: { name: string; text: string }[] }
+  /** "We think this one cost you about 30%. Right?" — Yes saves it as the rating. */
+  | { type: 'estimate'; eventId: number; batteryDelta: number; stars: number; cost: number }
   | { type: 'energy' }
   | { type: 'undo'; eventId: number; start: string; end: string }
   /** A plan with someone changed: the message to let them know (WhatsApp Web wasn't open). */
@@ -19,6 +22,8 @@ export type NotificationAction =
       chatName?: string;
       /** You're free: the draft says yes, and the plan goes in the calendar. */
       free?: boolean;
+      /** They said yes to your time and it's already in the calendar: the draft just confirms. */
+      added?: boolean;
       start?: string;
       end?: string;
       sentAt?: string;

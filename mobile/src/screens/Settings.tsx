@@ -7,6 +7,8 @@ import { api, getPairing, unpair, type AutopilotSettings, type Routine, type Soc
 import { emitDataChanged, onDataChanged, openSheet } from '../bus';
 import { DEFAULT_SETTINGS, getNotifySettings, saveNotifySettings, scheduleMorningCheckin, type NotifySettings } from '../notify';
 import { C } from '../theme';
+import { RechargeCard } from '../components/RechargeCard';
+import { PresentationDemoCard } from '../components/PresentationDemoCard';
 import { Button, Card, Chips, Icon, IconBtn, Label, SwitchRow, T, TabScreen, s, type IconName } from '../ui';
 
 const DAY_LABEL: Record<string, string> = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
@@ -117,7 +119,11 @@ export function SettingsScreen({ onRepair, onError }: { onRepair: () => void; on
     const result = await api.saveAutopilot(patch);
     setAutopilot(result.settings);
     const r = result.lastRun;
-    setAutopilotMsg(result.settings.enabled ? `Saved. Autopilot re-ran: ${r.created} added, ${r.updated} moved, ${r.removed} removed.` : 'Saved. Autopilot is off.');
+    setAutopilotMsg(
+      result.settings.enabled
+        ? `Saved. Autopilot re-ran: ${r.created} added, ${r.updated} moved, ${r.removed} removed.`
+        : `Saved. Autopilot is off: ${r.removed} recharge block${r.removed === 1 ? '' : 's'} it added removed.`
+    );
     emitDataChanged();
   }
 
@@ -173,6 +179,8 @@ export function SettingsScreen({ onRepair, onError }: { onRepair: () => void; on
     <TabScreen>
       <Text style={s.h1}>Settings</Text>
 
+      <PresentationDemoCard />
+
       {autopilot && (
         <Card>
           <Label icon="nights-stay">Autopilot</Label>
@@ -201,6 +209,8 @@ export function SettingsScreen({ onRepair, onError }: { onRepair: () => void; on
           {autopilotMsg && <T small style={{ color: C.emerald, marginTop: 6 }}>{autopilotMsg}</T>}
         </Card>
       )}
+
+      <RechargeCard />
 
       <Card>
         <Label icon="favorite-border">Body & health</Label>

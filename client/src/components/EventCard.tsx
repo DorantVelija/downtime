@@ -80,7 +80,15 @@ export function EventCard({
             )}
             {onDelete && (
               <button onClick={onDelete} className="btn-ghost ml-auto px-3 py-1 text-xs text-red-600 dark:text-red-400">
-                <Icon name="delete" size={16} /> Delete
+                {new Date(event.end) > new Date() ? (
+                  <>
+                    <Icon name="event_busy" size={16} /> Cancel plan
+                  </>
+                ) : (
+                  <>
+                    <Icon name="delete" size={16} /> Delete
+                  </>
+                )}
               </button>
             )}
           </div>

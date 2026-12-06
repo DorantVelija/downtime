@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/client.js';
 import { getPendingPrompts } from '../scheduler/postEventPrompts.js';
-import { acceptBlock, declineBlock, resizeBlock, runAutopilot, getLastAutopilotResult } from '../autopilot/recovery.js';
+import { acceptBlock, declineBlock, resizeBlock, runAutopilot, getLastAutopilotResult, clearAutoBlocks, runAutopilotFresh } from '../autopilot/recovery.js';
 import { getAutopilotSettings, saveAutopilotSettings, type AutopilotSettings } from '../autopilot/settings.js';
 
 export const recoveryRouter = Router();
@@ -48,8 +48,14 @@ recoveryRouter.get('/autopilot', (_req, res) => {
 });
 
 recoveryRouter.put('/autopilot', async (req, res) => {
+  const wasOn = getAutopilotSettings().enabled;
   const settings = saveAutopilotSettings(req.body as Partial<AutopilotSettings>);
-  const lastRun = await runAutopilot();
+  if (wasOn && !settings.enabled) {
+    // Off: its own untouched blocks go (so turning it on visibly adds them back).
+    const removed = await clearAutoBlocks();
+    return res.json({ settings, lastRun: { enabled: false, created: 0, updated: 0, removed, ranAt: new Date().toISOString() } });
+  }
+  const lastRun = await runAutopilotFresh();
   res.json({ settings, lastRun });
 });
 

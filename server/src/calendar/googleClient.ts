@@ -62,7 +62,7 @@ function saveTokens(tokens: Credentials, connectedEmail?: string | null) {
   );
 }
 
-export async function exchangeCodeForTokens(code: string): Promise<void> {
+export async function exchangeCodeForTokens(code: string): Promise<string | null> {
   const client = newOAuthClient();
   const { tokens } = await client.getToken(code);
   client.setCredentials(tokens);
@@ -77,6 +77,7 @@ export async function exchangeCodeForTokens(code: string): Promise<void> {
   }
 
   saveTokens(tokens, email);
+  return email;
 }
 
 export function isGoogleConnected(): boolean {

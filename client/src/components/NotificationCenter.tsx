@@ -135,7 +135,7 @@ export function NotificationCenter({ voiceConfigured }: { voiceConfigured: boole
               <Icon name={ic.name} size={20} className={`mt-0.5 ${ic.cls}`} fill />
               <div className="min-w-0 flex-1">
                 <div className="font-medium">{n.title}</div>
-                {n.body && <div className="mt-0.5 line-clamp-3 text-xs text-neutral-500 dark:text-neutral-400">{n.body}</div>}
+                {n.body && <div className="mt-0.5 line-clamp-4 text-xs text-neutral-500 dark:text-neutral-400">{n.body}</div>}
               </div>
               <button onClick={() => dismiss(n.id)} className="icon-btn -mr-1 -mt-1 h-7 w-7" aria-label="Dismiss">
                 <Icon name="close" size={16} />
@@ -179,12 +179,14 @@ export function NotificationCenter({ voiceConfigured }: { voiceConfigured: boole
                       Not now
                     </button>
                   )}
-                  <button
-                    onClick={async () => (a.start && a.end ? finish(n, (await api.acceptInvite(a.personName, a.start, a.end)).message) : dismiss(n.id))}
-                    className={ghost}
-                  >
-                    {a.free ? 'Just add' : "I'll go anyway"}
-                  </button>
+                  {!a.added && (
+                    <button
+                      onClick={async () => (a.start && a.end ? finish(n, (await api.acceptInvite(a.personName, a.start, a.end)).message) : dismiss(n.id))}
+                      className={ghost}
+                    >
+                      {a.free ? 'Just add' : "I'll go anyway"}
+                    </button>
+                  )}
                   <button
                     onClick={async () => {
                       await navigator.clipboard.writeText(a.draft).catch(() => undefined);
@@ -199,12 +201,12 @@ export function NotificationCenter({ voiceConfigured }: { voiceConfigured: boole
                       onClick={async () => {
                         const r = await api.sendInviteReply(a.chatName!, a.draft, a.sentAt).catch((e) => ({ ok: false, message: String(e) }));
                         if (!r.ok) return setToasts((t) => t.map((x) => (x.id === n.id ? { ...x, body: r.message } : x)));
-                        const added = a.free && a.start && a.end ? ` ${(await api.acceptInvite(a.personName, a.start, a.end)).message}` : '';
+                        const added = a.free && !a.added && a.start && a.end ? ` ${(await api.acceptInvite(a.personName, a.start, a.end)).message}` : '';
                         finish(n, r.message + added);
                       }}
                       className={primary}
                     >
-                      <Icon name="send" size={16} /> {a.free ? 'Say yes on WhatsApp' : 'Send on WhatsApp'}
+                      <Icon name="send" size={16} /> {a.added ? 'Confirm on WhatsApp' : a.free ? 'Say yes on WhatsApp' : 'Send on WhatsApp'}
                     </button>
                   )}
                 </div>
@@ -263,6 +265,16 @@ export function NotificationCenter({ voiceConfigured }: { voiceConfigured: boole
               </div>
             )}
 
+            {a?.type === 'restore' && !!a.messages?.length && (
+              <div className="mt-3 space-y-1">
+                {a.messages.map((m) => (
+                  <div key={m.name} className="rounded-lg bg-neutral-50 px-2.5 py-2 text-xs italic text-neutral-600 dark:bg-neutral-800/60 dark:text-neutral-300">
+                    {a.messages!.length > 1 && <span className="font-medium not-italic">{m.name}: </span>}“{m.text}”
+                  </div>
+                ))}
+              </div>
+            )}
+
             {n.kind === 'suggestion' && a?.type !== 'invite' && a?.type !== 'tell' && (
               <div className="mt-3 flex justify-end gap-1">
                 <button onClick={() => dismiss(n.id)} className={ghost}>
@@ -278,6 +290,15 @@ export function NotificationCenter({ voiceConfigured }: { voiceConfigured: boole
                   >
                     Review
                   </button>
+                ) : a?.type === 'restore' && a.messages?.length ? (
+                  <>
+                    <button onClick={async () => finish(n, (await api.restoreParked(a.parkedId, a.date, false)).message)} className={ghost}>
+                      Just put it back
+                    </button>
+                    <button onClick={async () => finish(n, (await api.restoreParked(a.parkedId, a.date, true)).message)} className={primary}>
+                      <Icon name="send" size={16} /> Bring back &amp; tell {a.messages.map((m) => m.name).join(' & ')}
+                    </button>
+                  </>
                 ) : a?.type === 'restore' ? (
                   <button onClick={async () => finish(n, (await api.restoreParked(a.parkedId, a.date)).message)} className={primary}>
                     Bring back
@@ -290,7 +311,30 @@ export function NotificationCenter({ voiceConfigured }: { voiceConfigured: boole
               </div>
             )}
 
-            {n.kind === 'nudge' && n.event_id && (
+            {a?.type === 'estimate' && (
+              <div className="mt-3 flex flex-wrap justify-end gap-1">
+                <button
+                  onClick={() => {
+                    emitOpenRating(a.eventId);
+                    dismiss(n.id);
+                  }}
+                  className={ghost}
+                >
+                  Not quite
+                </button>
+                <button
+                  onClick={async () => {
+                    await api.rateEvent(a.eventId, { stars: a.stars, batteryDelta: a.batteryDelta, inferred: true });
+                    finish(n, 'Saved. That helps the predictions.');
+                  }}
+                  className={primary}
+                >
+                  <Icon name="check" size={16} /> Yes, about right
+                </button>
+              </div>
+            )}
+
+            {n.kind === 'nudge' && n.event_id && a?.type !== 'estimate' && (
               <div className="mt-3 flex justify-end gap-1">
                 {voiceConfigured && (
                   <button

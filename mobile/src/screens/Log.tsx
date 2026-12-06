@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
-import { api, deleteTellsText, type EventWithPrediction } from '../api';
+import { api, deleteTellsText, type EventWithPrediction, type RatingEstimate } from '../api';
 import { onDataChanged, openSheet } from '../bus';
 import { C } from '../theme';
 import { Button, Card, Icon, Label, T, TabScreen, s } from '../ui';
 
 export function LogScreen({ onError }: { onError: (e: unknown) => void }) {
   const [past, setPast] = useState<EventWithPrediction[]>([]);
-  const [pending, setPending] = useState<{ id: number; title: string; start?: string }[]>([]);
+  const [pending, setPending] = useState<{ id: number; title: string; start?: string; estimate?: RatingEstimate | null }[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -96,8 +96,28 @@ export function LogScreen({ onError }: { onError: (e: unknown) => void }) {
                       {new Date(p.start).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}
                     </T>
                   )}
+                  {p.estimate && (
+                    <T small muted>
+                      {p.estimate.question}
+                    </T>
+                  )}
                 </View>
-                <Button small primary label="Rate" onPress={() => openSheet({ kind: 'rating', eventId: p.id })} />
+                {p.estimate && (
+                  <Button
+                    small
+                    primary
+                    label="Yes"
+                    onPress={async () => {
+                      try {
+                        await api.rateEvent(p.id, { stars: p.estimate!.stars, batteryDelta: p.estimate!.batteryDelta, inferred: true });
+                        refresh();
+                      } catch (e) {
+                        onError(e);
+                      }
+                    }}
+                  />
+                )}
+                <Button small primary={!p.estimate} label={p.estimate ? 'Not quite' : 'Rate'} onPress={() => openSheet({ kind: 'rating', eventId: p.id })} />
                 <Button
                   small
                   label="Skip"

@@ -97,5 +97,11 @@ export function skipOccurrence(eventId: number): void {
     | { routine_id: number | null; start: string }
     | undefined;
   if (!row?.routine_id) return;
-  db.prepare('INSERT OR IGNORE INTO routine_skips (routine_id, date) VALUES (?, ?)').run(row.routine_id, dateKey(new Date(row.start)));
+  const date = dateKey(new Date(row.start));
+  db.prepare('INSERT OR IGNORE INTO routine_skips (routine_id, date) VALUES (?, ?)').run(row.routine_id, date);
+  // ...and that day goes from Google Calendar too.
+  const routineId = row.routine_id;
+  import('../calendar/routineSync.js')
+    .then((m) => m.skipRoutineDay(routineId, date))
+    .catch((err) => console.warn('[routines] removing the day on Google failed:', err instanceof Error ? err.message : err));
 }

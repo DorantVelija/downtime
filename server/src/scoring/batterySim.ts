@@ -12,9 +12,19 @@ export interface Willingness {
   label: 'Low' | 'Medium' | 'High';
 }
 
+/** A recovery block whose recharge method has its own learned rate: the extra % per hour
+ * on top of the global rate (negative if that method recharges you less). */
+export interface BlockBonus {
+  start: string;
+  end: string;
+  extraPerHour: number;
+}
+
 export interface DayForecast {
   date: string; // YYYY-MM-DD
   endOfDayBattery: number;
+  /** Extra recovery that day from recharge blocks with a learned method. */
+  methodBonus?: number;
   overbooked: boolean;
   mandatoryHours: number;
   freeHours: number;
@@ -65,7 +75,9 @@ export function simulateWeek(
   days = 7,
   preferences: SocialPreferences = {},
   /** From body signals: per day, a multiplier on plan costs and a willingness shift. */
-  dayAdjust: { drain?: number[]; willingness?: number[] } = {}
+  dayAdjust: { drain?: number[]; willingness?: number[] } = {},
+  /** Recharge blocks with a learned per-method rate. */
+  blockBonus: BlockBonus[] = []
 ): DayForecast[] {
   let battery = startBattery;
   const forecast: DayForecast[] = [];
@@ -94,11 +106,19 @@ export function simulateWeek(
     const drainMult = dayAdjust.drain?.[d] ?? 1;
     const totalCost = dayEvents.reduce((sum, e) => sum + (e.predictedCost > 0 ? e.predictedCost * drainMult : e.predictedCost), 0);
 
-    battery = clamp(battery + freeHours * recoveryRatePerHour - totalCost);
+    const bonus = blockBonus
+      .filter((b) => {
+        const s = new Date(b.start);
+        return s >= dayStart && s < dayEnd;
+      })
+      .reduce((sum, b) => sum + Math.max(0, (new Date(b.end).getTime() - new Date(b.start).getTime()) / 3_600_000) * b.extraPerHour, 0);
+
+    battery = clamp(battery + freeHours * recoveryRatePerHour + bonus - totalCost);
 
     forecast.push({
       date: dateKey(dayStart),
       endOfDayBattery: Math.round(battery),
+      methodBonus: Math.round(bonus * 10) / 10,
       overbooked: battery < 40,
       mandatoryHours: Math.round(mandatoryHours * 10) / 10,
       freeHours: Math.round(freeHours * 10) / 10,

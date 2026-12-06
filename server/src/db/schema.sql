@@ -228,4 +228,33 @@ CREATE TABLE IF NOT EXISTS wellness_daily (
   PRIMARY KEY (date, source)
 );
 
+-- Heart rate / HRV readings through the day (a watch or the phone's health app), for "what
+-- did that plan cost you" estimates. One row per reading per source.
+CREATE TABLE IF NOT EXISTS heart_samples (
+  at TEXT NOT NULL, -- ISO time (UTC)
+  source TEXT NOT NULL DEFAULT 'import',
+  bpm REAL,
+  hrv REAL,
+  PRIMARY KEY (at, source)
+);
+
+-- Phone screen time per hour of the day (minutes only, never apps or content), for "you
+-- scrolled a lot right after that plan".
+CREATE TABLE IF NOT EXISTS screen_hours (
+  date TEXT NOT NULL, -- YYYY-MM-DD, local
+  hour INTEGER NOT NULL, -- 0-23, local
+  source TEXT NOT NULL DEFAULT 'import',
+  minutes REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (date, hour, source)
+);
+
+-- Learned recovery per recharge method (learning/recoveryMethods.ts).
+CREATE TABLE IF NOT EXISTS recovery_methods (
+  method TEXT PRIMARY KEY,
+  rate REAL NOT NULL,
+  effect REAL NOT NULL DEFAULT 0,
+  n INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 INSERT OR IGNORE INTO users (id) VALUES (1);

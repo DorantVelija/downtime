@@ -207,6 +207,8 @@ export interface SocialPreferences {
   spontaneity?: 'planner' | 'spontaneous' | 'mixed';
   recoveryMethods?: string[];
   gender?: 'woman' | 'man' | 'nonbinary' | 'unspecified';
+  /** For rain checks on outdoor recharge ideas (set via setWeatherCity). */
+  weatherCity?: { name: string; lat: number; lon: number };
   cycleTracking?: boolean;
 }
 
@@ -301,12 +303,15 @@ export interface AppNotification {
 
 export type NotificationAction =
   | { type: 'fix_week' }
-  | { type: 'restore'; parkedId: number; date: string }
+  /** `messages`: what each person on the plan would get if you bring it back and tell them. */
+  | { type: 'restore'; parkedId: number; date: string; start?: string; messages?: { name: string; text: string }[] }
+  /** "We think this one cost you about 30%. Right?" — Yes saves it as the rating. */
+  | { type: 'estimate'; eventId: number; batteryDelta: number; stars: number; cost: number }
   | { type: 'energy' }
   | { type: 'undo'; eventId: number; start: string; end: string }
   /** A plan with someone changed: the message to send them. */
   | { type: 'tell'; personName: string; chatName: string; draft: string; /** Waiting for WhatsApp Web to open. */ queued?: number }
-  | { type: 'invite'; personName: string; draft: string; chatName?: string; free?: boolean; start?: string; end?: string; sentAt?: string };
+  | { type: 'invite'; personName: string; draft: string; chatName?: string; free?: boolean; added?: boolean; start?: string; end?: string; sentAt?: string };
 
 export interface FixProposal {
   eventId: number;
@@ -392,7 +397,8 @@ export interface ParkedPlan {
   original_start: string;
   duration_min: number;
   reason: string | null;
-  suggestion: { date: string; start: string; after: number } | null;
+  /** The best way back, with the message each person on it would get. */
+  suggestion: { date: string; start: string; end?: string; after: number | null; messages?: { name: string; text: string }[] } | null;
 }
 
 export interface PersonProfile {
@@ -471,6 +477,9 @@ export const api = {
   }) => request<EventWithPrediction>('/events', { method: 'POST', body }),
   deleteEvent: (eventId: number) =>
     request<{ ok: true; googleDeleted: boolean; googleError?: string; told?: string }>(`/events/${eventId}`, { method: 'DELETE' }),
+  /** "Cancel plan": off the calendar (and Google), kept under Parked plans; people from your
+   * chats on it are told it's cancelled. */
+  cancelEvent: (eventId: number) => request<{ ok: boolean; message: string; told?: string }>(`/events/${eventId}/cancel`, { method: 'POST', body: {} }),
   /** "Don't send" a message still waiting for WhatsApp Web. ok: false if it already went. */
   cancelOutbox: (id: number) => request<{ ok: boolean }>(`/invites/outbox/${id}`, { method: 'DELETE' }),
   createPerson: (body: { display_name: string; relationship?: string }) => request<{ id: number }>('/people', { method: 'POST', body }),
@@ -494,6 +503,8 @@ export const api = {
       drainPersonIds?: number[];
       highlightPersonIds?: number[];
       source?: 'manual' | 'voice';
+      /** You confirmed the app's estimate with one tap. */
+      inferred?: boolean;
     }
   ) => request<{ ok: true }>(`/events/${eventId}/rating`, { method: 'POST', body }),
   voiceCheckin: (eventId: number, transcript: string) =>
@@ -502,7 +513,7 @@ export const api = {
       body: { transcript },
     }),
   people: () => request<Person[]>('/people'),
-  pendingPrompts: () => request<{ id: number; title: string; start?: string }[]>('/pending-prompts'),
+  pendingPrompts: () => request<{ id: number; title: string; start?: string; estimate?: RatingEstimate | null }[]>('/pending-prompts'),
   recoveryBlocks: () => request<RecoveryBlock[]>('/recovery-blocks'),
   respondRecoveryBlock: (id: number, status: 'accepted' | 'declined') =>
     request<{ ok: true; googleError?: string }>(`/recovery-blocks/${id}/respond`, { method: 'POST', body: { status } }),
@@ -510,6 +521,12 @@ export const api = {
   saveWellness: (input: WellnessInput) => request<EnergySignals>('/wellbeing/manual', { method: 'POST', body: input }),
   importInfo: () => request<{ token: string; urls: string[]; siriUrls: string[] }>('/wellbeing/import-info'),
   wellnessDemo: (scenario: 'rough' | 'normal' | 'great' | 'clear') => request<EnergySignals>('/wellbeing/demo', { method: 'POST', body: { scenario } }),
+  demoStatus: () => request<DemoStatus>('/demo'),
+  demoLoad: (friend?: string) => request<{ ok: boolean; message: string }>('/demo/load', { method: 'POST', body: { friend } }),
+  demoClear: () => request<{ ok: boolean; message: string }>('/demo/clear', { method: 'POST', body: {} }),
+  /** Backs up, wipes all app data and your own Google Calendar events, then loads the demo. */
+  demoReset: (friend?: string) =>
+    request<{ ok: boolean; message: string; backup: string }>('/demo/reset', { method: 'POST', body: { confirm: 'RESET', friend } }),
   peopleOverview: () => request<PeopleOverview>('/people/overview'),
   personProfile: (id: number) => request<PersonProfile>(`/people/${id}/profile`),
   setTrait: (id: number, trait: string, on: boolean) => request<unknown>(`/people/${id}/traits`, { method: 'PUT', body: { trait, on } }),
@@ -519,7 +536,12 @@ export const api = {
   applyFix: (p: FixProposal) => request<{ ok: boolean; message: string; told?: string }>('/plan/apply', { method: 'POST', body: p }),
   explainDay: (date: string) => request<DayExplanation>(`/plan/day/${date}`),
   parked: () => request<ParkedPlan[]>('/plan/parked'),
-  restoreParked: (id: number, date?: string) => request<{ ok: boolean; message: string }>(`/plan/parked/${id}/restore`, { method: 'POST', body: { date } }),
+  /** tell: also message the people on it with the new time. */
+  restoreParked: (id: number, date?: string, tell = false) =>
+    request<{ ok: boolean; message: string }>(`/plan/parked/${id}/restore`, { method: 'POST', body: { date, tell } }),
+  recharge: () => request<RechargeInfo>('/plan/recharge'),
+  setWeatherCity: (name: string) =>
+    request<{ ok: boolean; city: { name: string; lat: number; lon: number } | null }>('/preferences/weather-city', { method: 'POST', body: { name } }),
   dropParked: (id: number) => request<{ ok: true }>(`/plan/parked/${id}`, { method: 'DELETE' }),
   dismissPrompt: (eventId: number) => request<{ ok: true }>(`/events/${eventId}/dismiss-prompt`, { method: 'POST' }),
   dismissAllPrompts: () => request<{ ok: true; dismissed: number }>('/events/dismiss-all-prompts', { method: 'POST' }),
@@ -543,7 +565,8 @@ export const api = {
   syncCalendar: () => request<{ synced: number }>('/calendar/sync', { method: 'POST', body: {} }),
   getPreferences: () => request<{ onboardingCompleted: boolean; preferences: SocialPreferences }>('/preferences'),
   savePreferences: (preferences: SocialPreferences, completeOnboarding?: boolean) =>
-    request<{ ok: true }>('/preferences', { method: 'PUT', body: { preferences, completeOnboarding } }),
+    // A new account's survey also builds the demo week on the server: give it time.
+    request<{ ok: true; demo?: boolean }>('/preferences', { method: 'PUT', body: { preferences, completeOnboarding }, timeoutMs: completeOnboarding ? 180000 : undefined }),
   routines: () => request<Routine[]>('/routines'),
   createRoutine: (body: {
     title: string;
@@ -557,12 +580,43 @@ export const api = {
   deleteRoutine: (id: number) => request<{ ok: true }>(`/routines/${id}`, { method: 'DELETE' }),
 };
 
-/** For the "Delete?" question: who from your chats gets a WhatsApp message that it's off
- * (only for plans that haven't happened yet). '' if nobody. */
+/** For the "Cancel?" / "Delete?" question: who from your chats gets a WhatsApp message that
+ * it's cancelled (only for plans that haven't happened yet). '' if nobody. */
 export function deleteTellsText(e: Pick<EventWithPrediction, 'start' | 'attendees'>): string {
   if (new Date(e.start) <= new Date()) return '';
   const names = e.attendees.filter((a) => a.fromChats).map((a) => a.display_name);
   if (!names.length) return '';
   const who = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-  return `${who} will get a WhatsApp message that it's off.`;
+  return `${who} will get a WhatsApp message that it's cancelled.`;
+}
+
+/** "We think this one cost you about 30%. Right?" — from heart data during it and your
+ * texting/scrolling afterwards. Saved as the rating only when you say yes. */
+export interface RatingEstimate {
+  eventId: number;
+  cost: number;
+  batteryDelta: number;
+  stars: number;
+  signals: string[];
+  reasons: string[];
+  question: string;
+}
+
+/** What the app learned about how you recharge, and the weather city. */
+export interface RechargeInfo {
+  globalRate: number;
+  yours: { method: string; label: string }[];
+  learned: { method: string; label: string; rate: number; effect: number; n: number }[];
+  best: { method: string; label: string; rate: number; effect: number; n: number } | null;
+  weatherCity: { name: string; lat: number; lon: number } | null;
+}
+
+/** Presentation demo data (Settings → Presentation demo). */
+export interface DemoStatus {
+  loaded: boolean;
+  loadedAt: string | null;
+  friend: string | null;
+  /** The friend is a real WhatsApp chat (it gets real messages). */
+  friendReal?: boolean;
+  rain: boolean;
 }

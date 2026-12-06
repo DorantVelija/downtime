@@ -6,10 +6,13 @@
 // Destructive actions (deleting a real event) ask for a spoken "yes" first.
 import { db } from '../db/client.js';
 import { explainDay } from './planner.js';
-import { planFixes, applyFix, listParked, restoreParked, parkEvent } from './fixWeek.js';
+import { planFixes, applyFix, listParked, restoreParked, restorePreview, parkEvent } from './fixWeek.js';
+import { chargerIdeas } from './chargers.js';
+import { learnRecoveryMethods, bestMethod, userMethods, methodLabel } from '../learning/recoveryMethods.js';
+import { notify } from '../notifications.js';
 import { peopleOf, tellPeople, shortName, type Person } from './tellPeople.js';
 import { findOverlap, nextFreeSlot, clashText, hm } from '../events/overlap.js';
-import { joinAnd } from './invites.js';
+import { joinAnd, queueWhatsAppReply } from './invites.js';
 import { reactToEnergy } from './energyReactions.js';
 import { predictEventCost, getAttendeeIds, type EventRow } from '../scoring/costModel.js';
 import { computeWeek } from '../scoring/forecast.js';
@@ -40,7 +43,14 @@ export interface CommandResult {
 
 /** Waiting for your "yes". `anyway` is the other answer when the question was "X overlaps,
  * should I put it at Y instead?": "add it anyway" keeps the time you said. */
-let pending: { describe: string; run: () => Promise<CommandResult>; anyway?: () => Promise<CommandResult>; expires: number } | null = null;
+let pending: {
+  describe: string;
+  run: () => Promise<CommandResult>;
+  anyway?: () => Promise<CommandResult>;
+  /** "Just put it back": the same change without messaging anyone. */
+  quiet?: () => Promise<CommandResult>;
+  expires: number;
+} | null = null;
 
 const STOPWORDS = new Set([
   'the', 'and', 'with', 'for', 'my', 'our', 'your', 'from', 'after', 'before', 'this', 'that', 'next', 'today', 'tomorrow',
@@ -786,8 +796,84 @@ async function restoreCommand(t: string): Promise<CommandResult> {
   const pick = parked.find((p) => words.some((w) => p.title.toLowerCase().includes(w))) ?? (words.length === 0 ? parked[0] : undefined);
   if (!pick) return { intent: 'restore', changed: false, reply: `Parked plans: ${parked.map((p) => p.title).join(', ')}. Which one?` };
   const day = parseDay(name, new Date());
+  const pre = restorePreview(pick, day ? dateKey(day) : undefined);
+  if (pre && pre.messages.length) {
+    const back = (tell: boolean) => async (): Promise<CommandResult> => {
+      const r = await restoreParked(pick.id, pre.date, { tell });
+      return { intent: 'restore', changed: r.ok, reply: r.message };
+    };
+    pending = { describe: `bring back ${pick.title}`, expires: Date.now() + 3 * 60_000, run: back(true), quiet: back(false) };
+    return {
+      intent: 'restore',
+      changed: false,
+      awaitingConfirmation: true,
+      reply: `${pick.title} fits on ${dayWord(pre.date)} at ${hm(pre.start)}. Should I put it back and message ${joinAnd(pre.messages.map((m) => m.name))}? They'd get: "${pre.messages[0].text}" Say yes, or "just put it back".`,
+    };
+  }
   const r = await restoreParked(pick.id, day ? dateKey(day) : undefined);
   return { intent: 'restore', changed: r.ok, reply: r.message };
+}
+
+/** "Who should I see?": someone who energizes you that you haven't seen in weeks, on a green
+ * evening this week. Asks before sending the invite. */
+function chargerCommand(): CommandResult {
+  const [idea] = chargerIdeas(1, { includeRecent: true });
+  if (!idea) {
+    return {
+      intent: 'chargers',
+      changed: false,
+      reply: "Nobody who energizes you is overdue, or there's no good evening for it this week. Mark people as energizing in People and I'll keep an eye out.",
+    };
+  }
+  const n = shortName(idea.name);
+  pending = {
+    describe: `message ${n}`,
+    expires: Date.now() + 3 * 60_000,
+    run: async () => {
+      const midnight = new Date();
+      midnight.setHours(24, 0, 0, 0);
+      const q = queueWhatsAppReply(idea.chatName, idea.draft, undefined, { waitUntil: midnight.getTime() });
+      if (q.ok && q.waiting && q.id) {
+        notify('autopilot', `Asking ${n} when WhatsApp Web opens`, `This goes to ${n} as soon as WhatsApp Web is open on your computer:`, {
+          dedupeKey: `tell-waiting-${q.id}`,
+          action: { type: 'tell', personName: idea.name, chatName: idea.chatName, draft: idea.draft, queued: q.id },
+        });
+      } else if (!q.ok) {
+        notify('suggestion', `Ask ${n}?`, `Send this to ${n}:`, { action: { type: 'tell', personName: idea.name, chatName: idea.chatName, draft: idea.draft } });
+        return { intent: 'chargers', changed: false, reply: `The message for ${n} is in your notifications.` };
+      }
+      return { intent: 'chargers', changed: false, reply: q.message };
+    },
+  };
+  const since = idea.weeks === null ? `${n} energizes you, and you have nothing planned together.` : `You haven't seen ${n} in ${idea.weeks} weeks.`;
+  return {
+    intent: 'chargers',
+    changed: false,
+    awaitingConfirmation: true,
+    reply: `${since} ${dayWord(idea.date).replace(/^./, (c) => c.toUpperCase())} looks like a good day for it. Want me to ask? I'd send: "${idea.draft}"`,
+  };
+}
+
+/** "What recharges me best?": what the app learned from your blocks. */
+function rechargeCommand(): CommandResult {
+  const learned = learnRecoveryMethods(true);
+  const mine = userMethods();
+  if (!learned.length) {
+    return {
+      intent: 'recharge',
+      changed: false,
+      reply: mine.length
+        ? `Still learning. For now I take turns suggesting ${joinAnd(mine.map(methodLabel))}. After a few recharge blocks I'll compare your next-day HRV and check-ins to see what works best.`
+        : "Tell me how you like to recharge in Settings, and I'll learn which one works best for you.",
+    };
+  }
+  const best = bestMethod();
+  const parts = learned.map((m) => `${m.label}: ${m.effect >= 0 ? '+' : ''}${Math.round(m.effect)}% the next day, from ${m.n} time${m.n === 1 ? '' : 's'}`);
+  return {
+    intent: 'recharge',
+    changed: false,
+    reply: `${best ? `${best.label.charAt(0).toUpperCase()}${best.label.slice(1)} works best for you, so I suggest it first.` : 'No clear winner yet.'} ${parts.join('; ')}.`,
+  };
 }
 
 function whyDayCommand(t: string): CommandResult {
@@ -805,6 +891,11 @@ export async function handleCommand(text: string): Promise<CommandResult> {
   const t = normalizeSpoken(raw);
 
   if (pending && pending.expires > Date.now()) {
+    if (pending.quiet && /\b(just (put|bring) it back|without (telling|messaging|a message)|don'?t (tell|message|text)|no message)\b/.test(t)) {
+      const action = pending;
+      pending = null;
+      return action.quiet!();
+    }
     if (/\b(anyway|any way|keep (it|the time)|at the same time|original time)\b/.test(t)) {
       const action = pending;
       pending = null;
@@ -835,6 +926,8 @@ export async function handleCommand(text: string): Promise<CommandResult> {
     return { intent: 'briefing', changed: false, reply: b.body };
   }
   if (/\b(bring back|restore|uncancel)\b/.test(t)) return restoreCommand(t);
+  if (/\b(who should i (see|meet|hang out with|catch up with)|who (energizes|recharges|charges) me|who do i miss|see (someone|a friend) (fun|nice))\b/.test(t)) return chargerCommand();
+  if (/\b(what (recharges|works for|helps) me|best (way to )?recharge|how do i recharge best)\b/.test(t)) return rechargeCommand();
   // "What are my plans this week?", "what do I have on December 26?", "am I free Friday at 7?"
   if (
     !/^(add|schedule|book|put|create|cancel|delete|remove|move|reschedule|why)\b/.test(t) &&

@@ -22,6 +22,16 @@ import { notify } from '../notifications.js';
 const INVITE_RE =
   /\b(hang ?out|hang|meet( up)?|grab (a )?(coffee|drink|drinks|food|lunch|dinner|bite)|coffee|drinks?|dinner|lunch|brunch|come over|come with|join (us|me)|party|wanna|want to|down (for|to)|let'?s (go|do|get|meet|hang)|are you free|you free|free (tonight|tomorrow|later|this)|plans (tonight|tomorrow|this))\b/i;
 const NOT_INVITE_RE = /\b(can'?t (make it|come)|cancel|rain ?check|next time)\b/i;
+/** "Yeah", "sure", "sounds good", "let's do it": a yes to the time you suggested. */
+const AGREE_RE = /\b(yes|yeah|yea|yep|yup|sure|ok|okay|sounds (good|great|perfect)|perfect|deal|great|works( for me)?|let's do|see you)\b/i;
+/** Phones type curly apostrophes ("let’s"): read them as plain ones. */
+const straight = (s: string) => s.replace(/[‘’‚‛`´]/g, "'");
+
+/** "Could we do Saturday evening instead?" (the reply you sent) -> "Saturday evening". */
+export function proposalIn(text: string): string | null {
+  const m = /\b(?:could we do|can we do|how about|what about)\s+(.+?)(?:\s+instead)?\s*[?.!]*\s*$/i.exec(straight(text).trim());
+  return m ? m[1] : null;
+}
 
 export interface InviteCheck {
   invite: boolean;
@@ -42,6 +52,11 @@ export interface InviteCheck {
   short: string;
   /** Every time they asked about (several messages in a row), soonest first. */
   asks: { label: string; start: string; end: string; conflict: 'busy' | 'recharge_time' | 'red_day' | 'low_energy' | null }[];
+  /** They said yes to the time you suggested: the plan is agreed. */
+  agreed?: boolean;
+  /** ...and it was put in your calendar (with what that said). */
+  added?: boolean;
+  addedMessage?: string;
 }
 
 /** "Hey Ana!", or just "Hey!" when the chat is a phone number ("+389 71…"). */
@@ -90,7 +105,7 @@ function overlappingBlock(start: Date, end: Date): { start: string; end: string 
 
 export function checkInvite(personName: string, text: string, sentAt?: string): InviteCheck {
   const now = sentAt && !Number.isNaN(Date.parse(sentAt)) && Date.parse(sentAt) > Date.now() - 2 * 86_400_000 ? new Date(sentAt) : new Date();
-  const t = normalizeSpoken(text);
+  const t = normalizeSpoken(straight(text));
   const person = matchPerson(personName);
   const greeting = hey(person?.display_name ?? personName);
   const base: InviteCheck = {
@@ -156,16 +171,27 @@ export function checkInvite(personName: string, text: string, sentAt?: string): 
   const day = week.forecast.find((d) => d.date === date);
   const dayEnd = day ? Math.round(day.endOfDayBattery - Math.max(0, cost) * (week.signals.dayAdjust.drain[week.forecast.indexOf(day)] ?? 1)) : null;
   const block = overlappingBlock(start, end);
-  const busy = findOverlap(start.toISOString(), end.toISOString());
+  const clash = findOverlap(start.toISOString(), end.toISOString());
+  // The plan with them that's already there (agreed earlier): that's this one, not a clash.
+  const already =
+    clash &&
+    (clash.title === `Meet ${person?.display_name ?? personName}` ||
+      (person && db.prepare('SELECT 1 FROM event_people WHERE event_id = ? AND person_id = ?').get(clash.id, person.id)))
+      ? clash
+      : null;
+  const busy = already ? null : clash;
 
   let conflict: InviteCheck['conflict'] = null;
   let explanation: string;
   let short: string;
-  if (busy) {
+  if (already) {
+    explanation = `${already.title} is already in your calendar.`;
+    short = 'already in your calendar';
+  } else if (busy) {
     conflict = 'busy';
     explanation = `You already have ${busy.title} then.`;
     short = `you have ${busy.title}`;
-  } else if (block) {
+  } else if (block && !already) {
     conflict = 'recharge_time';
     const span = `${new Date(block.start).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}–${new Date(block.end).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
     explanation = `That's your recharge time (${span}).`;
@@ -239,7 +265,9 @@ export function checkInvite(personName: string, text: string, sentAt?: string): 
  * one answer for all of them. The same day asked twice counts once (the newer message).
  * If any of the times is free, the reply says yes to that one; otherwise one kind "no" that
  * names every time, with a better one. */
-export function checkInviteMessages(personName: string, messages: { text: string; sentAt?: string }[]): InviteCheck {
+export function checkInviteMessages(personName: string, messages: { text: string; sentAt?: string }[], replyTo?: string): InviteCheck {
+  const agreed = replyTo ? agreedTo(personName, messages, replyTo) : null;
+  if (agreed) return agreed;
   const all = messages.slice(-5).map((m) => checkInvite(personName, m.text, m.sentAt));
   const found = all.filter((r) => r.invite && r.when);
   if (found.length <= 1) return found[0] ?? all[all.length - 1];
@@ -273,11 +301,67 @@ export function checkInviteMessages(personName: string, messages: { text: string
   return { ...clashes[0], alternative: last.alternative, draft, explanation, asks };
 }
 
+/** Your last message suggested a time ("Could we do Saturday evening instead?") and they said
+ * yes ("Sure!", "Yeah let's do Saturday at 8"): the plan is agreed, at their time if they named
+ * one on that day, otherwise at yours. Null if they named another day (that's a new ask). */
+function agreedTo(personName: string, messages: { text: string; sentAt?: string }[], replyTo: string): InviteCheck | null {
+  const frag = proposalIn(replyTo);
+  if (!frag) return null;
+  const last = messages[messages.length - 1];
+  const yes = messages.some((m) => AGREE_RE.test(straight(m.text).toLowerCase()));
+  const proposed = checkInvite(personName, `let's meet ${frag}`, last?.sentAt);
+  if (!proposed.invite || !proposed.when) return null;
+  const proposedDay = dateKey(new Date(proposed.when.start));
+  let pick: InviteCheck | null = null;
+  for (const m of messages) {
+    const now = m.sentAt && !Number.isNaN(Date.parse(m.sentAt)) ? new Date(m.sentAt) : new Date();
+    const day = parseDay(normalizeSpoken(straight(m.text)), now);
+    if (!day) continue;
+    if (dateKey(day) !== proposedDay) return null; // another day: a new ask, answered as usual
+    const r = checkInvite(personName, m.text, m.sentAt);
+    if (r.invite && r.when && dateKey(new Date(r.when.start)) === proposedDay) pick = r;
+  }
+  if (!pick && !yes) return null;
+  const r = pick ?? proposed;
+  return {
+    ...r,
+    agreed: true,
+    explanation: `${r.personName} said yes to ${r.when!.label}.`,
+    draft: r.conflict === 'busy' ? r.draft : `Perfect, see you ${r.when!.label}!`,
+  };
+}
+
 /** Same check for the newest unanswered messages, plus an in-app notification with the reply
- * (the phone / web app can send it), once per invite. */
-export function checkInviteAndNotify(personName: string, messages: { text: string; sentAt?: string }[], key?: string): InviteCheck {
-  const r = checkInviteMessages(personName, messages);
+ * (the phone / web app can send it), once per invite. A yes to the time you suggested goes
+ * straight into the calendar (unless something else is there by now). */
+export async function checkInviteAndNotify(
+  personName: string,
+  messages: { text: string; sentAt?: string }[],
+  key?: string,
+  replyTo?: string
+): Promise<InviteCheck> {
+  const r = checkInviteMessages(personName, messages, replyTo);
   const sentAt = messages[messages.length - 1]?.sentAt;
+  if (r.agreed && r.when && r.conflict !== 'busy') {
+    const res = await acceptInvite(personName, r.when.start, r.when.end);
+    r.added = res.ok;
+    r.addedMessage = res.message;
+    notify('suggestion', `${r.personName} said yes: ${r.when.label}`, `${res.message} Send a quick confirmation?`, {
+      dedupeKey: `invite-${key ?? `${personName}-${r.when.start}`}`,
+      action: {
+        type: 'invite',
+        personName: r.personName,
+        chatName: personName,
+        draft: r.draft ?? `Perfect, see you ${r.when.label}!`,
+        free: true,
+        added: true,
+        start: r.when.start,
+        end: r.when.end,
+        sentAt: sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString() : new Date().toISOString(),
+      },
+    });
+    return r;
+  }
   if (r.invite && r.when && r.draft) {
     const about = r.asks.length > 1 ? r.asks.map((a) => a.label).join(' or ') : r.when.label;
     const body = r.conflict
@@ -304,6 +388,14 @@ export function checkInviteAndNotify(personName: string, messages: { text: strin
 export async function acceptInvite(personName: string, start: string, end: string, title?: string): Promise<{ ok: boolean; message: string }> {
   const person = matchPerson(personName);
   const name = person?.display_name ?? personName;
+  // Already there (added when they said yes, or tapped twice): not a second copy.
+  const dup = db
+    .prepare(
+      `SELECT e.title FROM events e WHERE e.start < ? AND e.end > ?
+       AND (e.title = ? OR EXISTS (SELECT 1 FROM event_people ep WHERE ep.event_id = e.id AND ep.person_id = ?)) LIMIT 1`
+    )
+    .get(end, start, title ?? `Meet ${name}`, person?.id ?? -1) as { title: string } | undefined;
+  if (dup) return { ok: true, message: `${dup.title} is already in your calendar ${whenLabel(new Date(start))}.` };
   const { row } = await createEventRecord({
     title: title ?? `Meet ${name}`,
     start,
@@ -372,6 +464,17 @@ export function queueWhatsAppReply(
   opts: { waitUntil?: number } = {}
 ): { ok: boolean; message: string; id?: number; waiting?: boolean } {
   const name = (matchPerson(chatName)?.display_name ?? chatName).split(/\s+/)[0];
+  // Presentation demo people aren't real chats: never queue anything for WhatsApp Web.
+  const demoOnly =
+    /\(demo\)\s*$/i.test(chatName) ||
+    // A demo person's name, without a real WhatsApp chat of their own.
+    db
+      .prepare(
+        `SELECT 1 FROM people p WHERE p.demo = 1 AND p.display_name = ?
+         AND NOT EXISTS (SELECT 1 FROM person_identities i WHERE i.person_id = p.id AND i.source = 'whatsapp')`
+      )
+      .get(chatName);
+  if (demoOnly) return { ok: true, message: `Sent to ${name} (a demo contact, so nothing really went out).` };
   const live = whatsappWebLive();
   if (!live && !opts.waitUntil) {
     return { ok: false, message: "WhatsApp Web isn't open on your computer (with the Downtime extension), so it can't send. Copy the reply instead." };

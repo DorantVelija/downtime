@@ -4,6 +4,7 @@ import { db } from '../db/client.js';
 import { recomputePersonScore, recomputeActivityBaseCost } from '../scoring/personScores.js';
 import { extractEventInfo, extractFromVoiceTranscript } from '../llm/labeler.js';
 import { kickAutopilot } from '../autopilot/recovery.js';
+import { estimateRating } from '../learning/autoRating.js';
 
 export const ratingsRouter = Router();
 
@@ -16,6 +17,8 @@ interface SubmitRatingBody {
   drainPersonIds?: number[];
   highlightPersonIds?: number[];
   source?: 'manual' | 'voice';
+  /** You confirmed the app's estimate with one tap. */
+  inferred?: boolean;
 }
 
 export function applyRating(eventId: number, body: SubmitRatingBody) {
@@ -35,6 +38,7 @@ export function applyRating(eventId: number, body: SubmitRatingBody) {
     body.nextDayRecovery ?? null,
     body.source ?? 'manual'
   );
+  db.prepare('UPDATE ratings SET inferred = ? WHERE event_id = ?').run(body.inferred ? 1 : 0, eventId);
 
   for (const personId of body.drainPersonIds ?? []) {
     db.prepare('UPDATE event_people SET flag = ? WHERE event_id = ? AND person_id = ?').run('drain', eventId, personId);
@@ -72,6 +76,11 @@ ratingsRouter.post('/:id/rating', async (req, res) => {
   applyRating(eventId, body);
   kickAutopilot(); // a new rating updates learned costs, which can change which events need a buffer
   res.status(201).json({ ok: true });
+});
+
+// GET /api/events/:id/estimate — what we think it cost you (null if there's nothing to go on).
+ratingsRouter.get('/:id/estimate', (req, res) => {
+  res.json(estimateRating(Number(req.params.id)));
 });
 
 // POST /api/events/:id/voice-checkin — transcript already captured client-side via ElevenLabs

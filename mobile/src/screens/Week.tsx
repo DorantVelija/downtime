@@ -118,7 +118,7 @@ export function WeekScreen({ highlightCheckin, canVoice, onError }: { highlightC
     setNotice(
       r.settings.enabled
         ? `Autopilot on: ${r.lastRun.created} new recharge block${r.lastRun.created === 1 ? '' : 's'} added.`
-        : 'Autopilot off. Existing blocks stay; no new ones will be added.'
+        : `Autopilot off: ${r.lastRun.removed} recharge block${r.lastRun.removed === 1 ? '' : 's'} it added removed. Turn it on to add them back.`
     );
     refresh();
   }

@@ -27,7 +27,8 @@ import { createEventRecord } from '../events/create.js';
 import { notify } from '../notifications.js';
 import { getAutopilotSettings } from '../autopilot/settings.js';
 import { findOverlap, nextFreeSlot, hm } from '../events/overlap.js';
-import { peopleOf, tellPeople, shortName, changeMessage } from './tellPeople.js';
+import { peopleOf, peopleByIds, tellPeople, shortName, changeMessage } from './tellPeople.js';
+import { joinAnd } from './invites.js';
 
 const RED = 40;
 
@@ -76,11 +77,11 @@ function fmtHours(min: number): string {
 }
 
 export function planFixes(opts: { onlyDates?: string[]; maxChanges?: number; exclude?: number[]; noCancel?: boolean } = {}): FixPlan {
-  const { batteryNow, forecast, events, simEvents, signals } = computeWeek();
+  const { batteryNow, forecast, events, simEvents, signals, blockBonus } = computeWeek();
   const now = new Date();
   const rate = getRecoveryRate();
   const prefs = getPreferences();
-  const sim = (list: SimEvent[]) => simulateWeek(batteryNow, list, rate, now, 7, prefs, signals.dayAdjust);
+  const sim = (list: SimEvent[]) => simulateWeek(batteryNow, list, rate, now, 7, prefs, signals.dayAdjust, blockBonus);
 
   const today = dateKey(now);
   const redBefore = forecast.filter((d) => d.overbooked).map((d) => d.date);
@@ -91,6 +92,20 @@ export function planFixes(opts: { onlyDates?: string[]; maxChanges?: number; exc
   let current = forecast;
   const used = new Set<number>();
   const proposals: FixProposal[] = [];
+  // Presentation demo loaded (Settings): plans with your real chat contacts are left alone,
+  // so nothing tapped during a demo can text a real person. Demo plans are fair game.
+  const demoGuard = db.prepare("SELECT 1 FROM app_settings WHERE key = 'demo_state'").get()
+    ? new Set(
+        (db
+          .prepare(
+            `SELECT DISTINCT ep.event_id AS id FROM event_people ep
+             JOIN events e ON e.id = ep.event_id JOIN people p ON p.id = ep.person_id
+             WHERE e.demo = 0 AND (EXISTS (SELECT 1 FROM person_identities i WHERE i.person_id = p.id AND i.source = 'whatsapp')
+                OR EXISTS (SELECT 1 FROM message_stats m WHERE m.person_id = p.id AND m.msgs_in + m.msgs_out > 0))`
+          )
+          .all() as { id: number }[]).map((r) => r.id)
+      )
+    : null;
 
   for (let round = 0; round < (opts.maxChanges ?? 4); round++) {
     const stillRed = current.filter((d) => d.endOfDayBattery < RED && focus.has(d.date));
@@ -103,7 +118,7 @@ export function planFixes(opts: { onlyDates?: string[]; maxChanges?: number; exc
     for (let i = 0; i < events.length; i++) {
       const e = events[i];
       const ws = working[i];
-      if (!ws || used.has(e.id) || opts.exclude?.includes(e.id)) continue;
+      if (!ws || used.has(e.id) || opts.exclude?.includes(e.id) || demoGuard?.has(e.id)) continue;
       // Automatic mode only touches your own social / free-time plans: never work, uni or
       // anything that looks like a class, exam or shift (those you'd want to decide).
       // It also never changes a plan someone else is on: that needs you (and a message to them).
@@ -342,9 +357,9 @@ export function bestRestoreDay(p: ParkedPlan, withinDays = 6): { date: string; s
   return best;
 }
 
-export async function restoreParked(id: number, date?: string): Promise<{ ok: boolean; message: string; eventId?: number }> {
-  const p = db.prepare('SELECT * FROM parked_plans WHERE id = ?').get(id) as ParkedPlan | undefined;
-  if (!p) return { ok: false, message: 'That parked plan is gone.' };
+/** Where a parked plan would go back: that day (or the best one) at its old time, moved to the
+ * nearest free time if something is there now. */
+function restoreSlot(p: ParkedPlan, date?: string): { start: string; end: string } | { error: string } {
   let start: string;
   if (date) {
     const s = new Date(`${date}T00:00:00`);
@@ -353,15 +368,59 @@ export async function restoreParked(id: number, date?: string): Promise<{ ok: bo
     start = s.toISOString();
   } else {
     const best = bestRestoreDay(p);
-    if (!best) return { ok: false, message: `No day this week has room for ${p.title} without draining you. I'll keep it parked.` };
+    if (!best) return { error: `No day this week has room for ${p.title} without draining you. I'll keep it parked.` };
     start = best.start;
   }
   let end = new Date(new Date(start).getTime() + p.duration_min * 60_000).toISOString();
   if (findOverlap(start, end)) {
     const slot = nextFreeSlot(start, end);
-    if (!slot) return { ok: false, message: `${dayWord(dateKey(new Date(start)))} is full at that time, so ${p.title} stays parked.` };
+    if (!slot) return { error: `${dayWord(dateKey(new Date(start)))} is full at that time, so ${p.title} stays parked.` };
     ({ start, end } = slot);
   }
+  return { start, end };
+}
+
+export interface RestorePreview {
+  date: string;
+  start: string;
+  end: string;
+  /** How that day would end with it (only when the app picked the day). */
+  after: number | null;
+  /** What each person on it would get, if you bring it back and tell them. */
+  messages: { name: string; text: string }[];
+}
+
+/** The way back for a parked plan (the best day, or the one given), with the messages ready. */
+export function restorePreview(p: ParkedPlan, date?: string): RestorePreview | null {
+  const best = date ? null : bestRestoreDay(p);
+  if (!date && !best) return null;
+  const slot = restoreSlot(p, date ?? best!.date);
+  if ('error' in slot) return null;
+  const people = peopleByIds(JSON.parse(p.person_ids) as number[]);
+  return {
+    date: dateKey(new Date(slot.start)),
+    start: slot.start,
+    end: slot.end,
+    after: best?.after ?? null,
+    messages: people.map((x) => ({
+      name: shortName(x.name),
+      text: changeMessage({ title: p.title, start: slot.start, activity_type: p.activity_type }, { kind: 'restore', newStart: slot.start }, x.name),
+    })),
+  };
+}
+
+/** Puts a parked plan back. With `tell`, the people on it get the new time on WhatsApp
+ * (you chose "Bring back & tell"); without it, nobody is messaged. */
+export async function restoreParked(
+  id: number,
+  date?: string,
+  opts: { tell?: boolean } = {}
+): Promise<{ ok: boolean; message: string; eventId?: number; told?: string }> {
+  const p = db.prepare('SELECT * FROM parked_plans WHERE id = ?').get(id) as ParkedPlan | undefined;
+  if (!p) return { ok: false, message: 'That parked plan is gone.' };
+  const slot = restoreSlot(p, date);
+  if ('error' in slot) return { ok: false, message: slot.error };
+  const { start, end } = slot;
   const { row } = await createEventRecord({
     title: p.title,
     start,
@@ -375,8 +434,9 @@ export async function restoreParked(id: number, date?: string): Promise<{ ok: bo
   await runAutopilot();
   const at = hm(start);
   const people = peopleOf(row.id);
-  const told = people.length ? tellPeople(row, people, { kind: 'move', newStart: start }) : '';
-  return { ok: true, message: `${p.title} is back on ${dayWord(dateKey(new Date(start)))} at ${at}.${told}`, eventId: row.id };
+  const told = opts.tell && people.length ? tellPeople(row, people, { kind: 'restore', newStart: start }) : '';
+  const quiet = !opts.tell && people.length ? ` I didn't message ${joinAnd(people.map((x) => shortName(x.name)))}.` : '';
+  return { ok: true, message: `${p.title} is back on ${dayWord(dateKey(new Date(start)))} at ${at}.${told}${quiet}`, eventId: row.id, told };
 }
 
 // ---- automatic fixing ---------------------------------------------------------------------

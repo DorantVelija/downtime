@@ -10,7 +10,14 @@ import { hey, joinAnd, queueWhatsAppReply } from './invites.js';
 import { notify } from '../notifications.js';
 import { hm } from '../events/overlap.js';
 
-export type PlanChange = { kind: 'move'; newStart: string } | { kind: 'shorten'; newEnd: string } | { kind: 'cancel' };
+export type PlanChange =
+  | { kind: 'move'; newStart: string }
+  | { kind: 'shorten'; newEnd: string }
+  | { kind: 'cancel' }
+  /** A parked (cancelled) plan coming back, at a new time. */
+  | { kind: 'restore'; newStart: string };
+
+const DID: Record<PlanChange['kind'], string> = { move: 'moved', shorten: 'shortened', cancel: 'cancelled', restore: 'brought back' };
 
 export interface Person {
   id: number;
@@ -48,6 +55,19 @@ export function peopleOf(eventId: number): Person[] {
     .all(eventId) as { id: number; name: string; chat: string | null }[]).map((r) => ({ id: r.id, name: r.name, chatName: r.chat ?? r.name }));
 }
 
+/** Like peopleOf, for people not on an event (a parked plan's person_ids). */
+export function peopleByIds(ids: number[]): Person[] {
+  const get = db.prepare(
+    `SELECT p.id, p.display_name AS name,
+            (SELECT handle FROM person_identities i WHERE i.person_id = p.id AND i.source = 'whatsapp' LIMIT 1) AS chat
+     FROM people p WHERE p.id = ?`
+  );
+  return ids
+    .map((id) => get.get(id) as { id: number; name: string; chat: string | null } | undefined)
+    .filter((r): r is { id: number; name: string; chat: string | null } => Boolean(r))
+    .map((r) => ({ id: r.id, name: r.name, chatName: r.chat ?? r.name }));
+}
+
 /** People from your chats (the People tab's "From chats"): a WhatsApp chat the extension has
  * read, so there's a real chat to send to. */
 export function fromChats(people: Person[]): Person[] {
@@ -64,15 +84,20 @@ export const shortName = (name: string) => (/^[+\d]/.test(name) ? name : name.sp
 const time = hm;
 
 /** "tonight", "tomorrow", "Friday", "December 26". */
-function dayOf(iso: string): string {
+export function dayOf(iso: string): string {
   const d = new Date(iso);
   const word = dayWord(dateKey(d));
   if (word === 'today') return d.getHours() >= 17 ? 'tonight' : 'today';
   if (word === 'tomorrow') return word;
-  if (d.getTime() - Date.now() > 6 * 86_400_000) return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+  // Within the coming week (by calendar day, so Saturday evening is still "Saturday").
+  const day0 = new Date();
+  day0.setHours(0, 0, 0, 0);
+  const d0 = new Date(d);
+  d0.setHours(0, 0, 0, 0);
+  if (Math.round((d0.getTime() - day0.getTime()) / 86_400_000) > 6) return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
   return word;
 }
-const onDay = (iso: string) => (/^(today|tonight|tomorrow)$/.test(dayOf(iso)) ? dayOf(iso) : `on ${dayOf(iso)}`);
+export const onDay = (iso: string) => (/^(today|tonight|tomorrow)$/.test(dayOf(iso)) ? dayOf(iso) : `on ${dayOf(iso)}`);
 
 /** Things someone else usually hosts: you go *to* them ("the wedding"), they aren't "ours". */
 const HOSTED = /\b(wedding|birthday|party|concert|offsite|conference|graduation|show|festival|baby shower|housewarming)\b/i;
@@ -88,6 +113,10 @@ export function changeMessage(event: Pick<EventRow, 'start' | 'activity_type'> &
   const greeting = hey(personName);
   if (change.kind === 'cancel' && hosted) {
     return `${greeting} I'm really sorry, but I can't make it to ${our} ${onDay(event.start)} after all. Hope it's a great one!`;
+  }
+  if (change.kind === 'restore') {
+    if (hosted) return `${greeting} Good news: I can make it to ${our} after all!`;
+    return `${greeting} About ${our} I had to cancel: could we do ${dayOf(change.newStart)} at ${time(change.newStart)} instead?`;
   }
   if (change.kind === 'move') {
     const sameDay = dateKey(new Date(event.start)) === dateKey(new Date(change.newStart));
@@ -108,9 +137,12 @@ export function tellPeople(event: Pick<EventRow, 'title' | 'start' | 'activity_t
   if (!people.length) return '';
   const midnight = new Date();
   midnight.setHours(24, 0, 0, 0);
-  const planTime = Math.min(new Date(event.start).getTime(), change.kind === 'move' ? new Date(change.newStart).getTime() : Infinity);
+  const planTime = Math.min(
+    new Date(event.start).getTime(),
+    change.kind === 'move' || change.kind === 'restore' ? new Date(change.newStart).getTime() : Infinity
+  );
   const waitUntil = Math.min(planTime, midnight.getTime());
-  const did = change.kind === 'move' ? 'moved' : change.kind === 'shorten' ? 'shortened' : 'cancelled';
+  const did = DID[change.kind];
   const texting: string[] = [];
   const later: string[] = [];
   const notQueued: string[] = [];
@@ -149,7 +181,7 @@ export function askToTell(event: Pick<EventRow, 'id' | 'title' | 'start' | 'acti
       ? `It's now ${dayOf(change.newStart)} at ${time(change.newStart)}. `
       : '';
   for (const p of people) {
-    const did = change.kind === 'move' ? 'moved' : change.kind === 'shorten' ? 'shortened' : 'deleted';
+    const did = change.kind === 'cancel' ? 'deleted' : DID[change.kind];
     notify('suggestion', `You ${did} ${event.title}. Tell ${shortName(p.name)}?`, `${when}A message for ${shortName(p.name)}:`, {
       eventId: change.kind === 'cancel' ? null : event.id, // a deleted plan has no row left to point at
       dedupeKey: `moved-${event.id}-${change.kind === 'move' ? change.newStart : change.kind}-${p.id}`,

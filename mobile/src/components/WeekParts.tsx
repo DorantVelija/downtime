@@ -112,26 +112,54 @@ export function EventCard({ event, onChanged, canVoice }: { event: EventWithPred
           <View style={[s.row, { gap: 6, marginTop: 8, flexWrap: 'wrap' }]}>
             {needsLog && <Button small primary icon="edit-note" label="Log it" onPress={() => openSheet({ kind: 'rating', eventId: event.id })} />}
             {needsLog && canVoice && <Button small ghost icon="mic" label="By voice" onPress={() => openSheet({ kind: 'rating', eventId: event.id, voice: true })} />}
-            <Button
-              small
-              danger
-              icon="delete"
-              label="Delete"
-              style={{ marginLeft: 'auto', backgroundColor: 'transparent' }}
-              onPress={() =>
-                Alert.alert(`Delete "${event.title}"?`, `Also removes it from Google Calendar if it’s synced there.${deleteTellsText(event) ? `\n\n${deleteTellsText(event)}` : ''}`, [
-                  { text: 'Keep', style: 'cancel' },
-                  {
-                    text: 'Delete',
-                    style: 'destructive',
-                    onPress: async () => {
-                      await api.deleteEvent(event.id).catch(() => undefined);
-                      onChanged();
+            {new Date(event.end) > new Date() ? (
+              <Button
+                small
+                danger
+                icon="event-busy"
+                label="Cancel plan"
+                style={{ marginLeft: 'auto', backgroundColor: 'transparent' }}
+                onPress={() =>
+                  Alert.alert(
+                    `Cancel "${event.title}"?`,
+                    `It comes off your calendar (and Google Calendar) and stays under Parked plans, so you can bring it back.${deleteTellsText(event) ? `\n\n${deleteTellsText(event)}` : ''}`,
+                    [
+                      { text: 'Keep it', style: 'cancel' },
+                      {
+                        text: 'Cancel plan',
+                        style: 'destructive',
+                        onPress: async () => {
+                          const r = await api.cancelEvent(event.id).catch((e) => ({ ok: false, message: String(e) }));
+                          onChanged();
+                          if (r.message) Alert.alert(r.ok ? 'Cancelled' : 'Couldn’t cancel', r.message);
+                        },
+                      },
+                    ]
+                  )
+                }
+              />
+            ) : (
+              <Button
+                small
+                danger
+                icon="delete"
+                label="Delete"
+                style={{ marginLeft: 'auto', backgroundColor: 'transparent' }}
+                onPress={() =>
+                  Alert.alert(`Delete "${event.title}"?`, 'Also removes it from Google Calendar if it’s synced there.', [
+                    { text: 'Keep', style: 'cancel' },
+                    {
+                      text: 'Delete',
+                      style: 'destructive',
+                      onPress: async () => {
+                        await api.deleteEvent(event.id).catch(() => undefined);
+                        onChanged();
+                      },
                     },
-                  },
-                ])
-              }
-            />
+                  ])
+                }
+              />
+            )}
           </View>
         </View>
       )}
@@ -195,8 +223,25 @@ export function ParkedPlans() {
               icon="undo"
               label={WEEKDAY3[new Date(`${p.suggestion.date}T12:00:00`).getDay()]}
               onPress={async () => {
-                setMsg((await api.restoreParked(p.id, p.suggestion!.date)).message);
-                emitDataChanged();
+                const sug = p.suggestion!;
+                const back = async (tell: boolean) => {
+                  setMsg((await api.restoreParked(p.id, sug.date, tell)).message);
+                  emitDataChanged();
+                };
+                if (!sug.messages?.length) return back(false);
+                // People on it: show what they'd get, and let you choose whether to send it.
+                const names = sug.messages.map((m) => m.name).join(' & ');
+                Alert.alert(
+                  `Bring back ${p.title}?`,
+                  `${new Date(sug.start).toLocaleDateString([], { weekday: 'long' })} at ${fmtTime(sug.start)}.\n\n${sug.messages
+                    .map((m) => `${sug.messages!.length > 1 ? `${m.name}: ` : ''}“${m.text}”`)
+                    .join('\n\n')}`,
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Just put it back', onPress: () => back(false) },
+                    { text: `Bring back & tell ${names}`, onPress: () => back(true) },
+                  ]
+                );
               }}
             />
           ) : (

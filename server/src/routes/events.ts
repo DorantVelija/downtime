@@ -125,6 +125,38 @@ eventsRouter.delete('/:id', async (req, res) => {
   res.json({ ok: true, googleDeleted, googleError, told: told || undefined });
 });
 
+// POST /api/events/:id/cancel — "Cancel plan" on a plan that hasn't happened yet: it comes off
+// your calendar (and Google) but isn't lost: it's kept under Parked plans to bring back later.
+// People on it from your chats get a WhatsApp message that it's cancelled, right away. A
+// routine's day ("this Monday's lecture") is just skipped.
+eventsRouter.post('/:id/cancel', async (req, res) => {
+  const row = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id) as
+    | (EventRow & { calendar_id: string | null; routine_id: number | null; demo?: number })
+    | undefined;
+  if (!row) return res.status(404).json({ error: 'not found' });
+  if (new Date(row.end) <= new Date()) return res.status(400).json({ error: 'That already happened. Delete it from the Log instead.' });
+  const tell = new Date(row.start) > new Date() ? fromChats(peopleOf(row.id)) : [];
+
+  if (row.routine_id) {
+    skipOccurrence(row.id);
+    if (isGoogleConnected()) await deleteBlocksOnGoogleForEvent(row.id);
+    db.prepare('DELETE FROM events WHERE id = ?').run(row.id);
+    kickAutopilot();
+    return res.json({ ok: true, message: `Cancelled ${row.title} on ${new Date(row.start).toLocaleDateString(undefined, { weekday: 'long' })}.` });
+  }
+
+  const { parkEvent } = await import('../assistant/fixWeek.js');
+  const parkedId = await parkEvent(row, 'You cancelled it');
+  if (row.demo) db.prepare('UPDATE parked_plans SET demo = 1 WHERE id = ?').run(parkedId);
+  kickAutopilot();
+  const told = tellPeople(row, tell, { kind: 'cancel' }).trim();
+  res.json({
+    ok: true,
+    told: told || undefined,
+    message: `Cancelled ${row.title}.${told ? ` ${told}` : ''} It's under Parked plans if you want it back.`,
+  });
+});
+
 // POST /api/events/:id/dismiss-prompt — "don't ask me about this one" (Log's Skip button)
 eventsRouter.post('/:id/dismiss-prompt', (req, res) => {
   db.prepare('UPDATE events SET prompt_dismissed = 1 WHERE id = ?').run(req.params.id);

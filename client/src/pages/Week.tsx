@@ -148,7 +148,7 @@ export function Week() {
     setNotice(
       result.settings.enabled
         ? `Autopilot on: ${result.lastRun.created} new recharge block${result.lastRun.created === 1 ? '' : 's'} added.`
-        : "Autopilot off. Existing blocks stay; no new ones will be added."
+        : `Autopilot off: ${result.lastRun.removed} recharge block${result.lastRun.removed === 1 ? '' : 's'} it added removed. Turn it on to add them back.`
     );
     refresh();
   }
@@ -334,8 +334,20 @@ export function Week() {
                   onVoiceCheckin={voiceConfigured ? () => setVoiceTarget(item.event) : undefined}
                   onDelete={async () => {
                     const tells = deleteTellsText(item.event);
-                    if (!window.confirm(`Delete "${item.event.title}"?${tells ? `\n\n${tells}` : ''}`)) return;
-                    await api.deleteEvent(item.event.id);
+                    if (new Date(item.event.end) > new Date()) {
+                      // Not happened yet: cancelled (kept under Parked plans), and the people on it are told.
+                      if (
+                        !window.confirm(
+                          `Cancel "${item.event.title}"?\n\nIt comes off your calendar (and Google Calendar) and stays under Parked plans, so you can bring it back.${tells ? `\n\n${tells}` : ''}`
+                        )
+                      )
+                        return;
+                      const r = await api.cancelEvent(item.event.id).catch((e) => ({ ok: false, message: String(e) }));
+                      if (r.message) window.alert(r.message);
+                    } else {
+                      if (!window.confirm(`Delete "${item.event.title}"?`)) return;
+                      await api.deleteEvent(item.event.id);
+                    }
                     refresh();
                   }}
                 />

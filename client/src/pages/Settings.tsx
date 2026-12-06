@@ -6,6 +6,8 @@ import { BodySettings } from '../components/BodySettings';
 import { PhoneAppConnect } from '../components/PhoneAppConnect';
 import { api, type AutopilotSettings, type Routine, type SocialPreferences } from '../api';
 import { AddRoutineModal } from '../components/AddRoutineModal';
+import { RechargeCard } from '../components/RechargeCard';
+import { PresentationDemoCard } from '../components/PresentationDemoCard';
 
 const DAY_LABEL: Record<string, string> = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
 
@@ -66,7 +68,7 @@ export function Settings() {
     setAutopilotMsg(
       result.settings.enabled
         ? `Saved. Autopilot re-ran: ${r.created} added, ${r.updated} moved, ${r.removed} removed.`
-        : 'Saved. Autopilot is off.'
+        : `Saved. Autopilot is off: ${r.removed} recharge block${r.removed === 1 ? '' : 's'} it added removed.`
     );
   }
 
@@ -91,6 +93,7 @@ export function Settings() {
     <div className="mx-auto max-w-2xl px-4 pt-4 lg:max-w-3xl lg:px-8">
       <h1 className="mb-5 text-2xl font-semibold tracking-tight">Settings</h1>
       <div className="space-y-4">
+      <PresentationDemoCard />
       {autopilot && (
         <section className="card">
           <div className="label mb-3 flex items-center gap-1.5"><Icon name="shield_moon" size={16} /> Autopilot</div>
@@ -139,6 +142,8 @@ export function Settings() {
           {autopilotMsg && <div className="mt-2 text-xs text-green-600 dark:text-green-400">{autopilotMsg}</div>}
         </section>
       )}
+
+      <RechargeCard />
 
       <BodySettings prefs={prefs} onSave={save} />
 

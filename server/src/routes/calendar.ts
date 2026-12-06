@@ -29,7 +29,16 @@ calendarRouter.get('/google/callback', async (req, res) => {
   if (!code) return res.status(400).send('Missing authorization code.');
 
   try {
-    await exchangeCodeForTokens(code);
+    // The account you used last time (kept after Disconnect too).
+    const prev = (db.prepare("SELECT value FROM app_settings WHERE key = 'account_email'").get() as { value: string } | undefined)?.value ?? null;
+    const email = await exchangeCodeForTokens(code);
+    if (email && email !== prev) {
+      // A different (or first) account: fresh start with the survey, then the demo on top.
+      const { startNewAccount } = await import('../demo/presentation.js');
+      const backup = await startNewAccount();
+      console.log(`[account] new account ${email}: started fresh (backup: ${backup})`);
+    }
+    if (email) db.prepare("INSERT INTO app_settings (key, value) VALUES ('account_email', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(email);
     // First sign-in: pull the calendar and protect recovery time right away, in the background.
     syncGoogleCalendar(new Date(Date.now() - 30 * 86_400_000), new Date(Date.now() + 14 * 86_400_000))
       .then(() => runAutopilot())
@@ -55,7 +64,11 @@ calendarRouter.post('/sync', async (req, res) => {
   }
 });
 
-calendarRouter.post('/disconnect', (_req, res) => {
+calendarRouter.post('/disconnect', async (_req, res) => {
+  // Demo plans come off this account's Google Calendar first: after this the app can't reach
+  // it any more, so they'd be left behind there (e.g. when switching to another account).
+  const { clearDemoBeforeDisconnect } = await import('../demo/presentation.js');
+  await clearDemoBeforeDisconnect().catch((err) => console.warn('[demo] clear before disconnect failed:', err instanceof Error ? err.message : err));
   disconnectGoogle();
   res.json({ ok: true });
 });

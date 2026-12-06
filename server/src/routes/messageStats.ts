@@ -34,7 +34,8 @@ function resolvePersonId(handle: string, displayName?: string): number {
 
   // Same person as someone already in the app (from the calendar, voice or another chat)?
   // "Ana Petrova" on WhatsApp should link to "Ana", not make a second Ana.
-  const people = db.prepare('SELECT id, display_name FROM people').all() as { id: number; display_name: string }[];
+  // Never a demo person (Settings → Presentation demo): they must never get a real chat.
+  const people = db.prepare('SELECT id, display_name FROM people WHERE demo = 0').all() as { id: number; display_name: string }[];
   const name = (displayName ?? handle).trim();
   const firstName = name.split(/\s+/)[0];
   const match =

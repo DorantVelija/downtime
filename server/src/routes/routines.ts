@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db/client.js';
 import { materializeRoutines, removeFutureOccurrences, removeAllUnratedOccurrences } from '../routines/materialize.js';
 import { kickAutopilot } from '../autopilot/recovery.js';
+import { pushRoutine, removeRoutineFromGoogle, kickRoutineSync } from '../calendar/routineSync.js';
 
 export const routinesRouter = Router();
 
@@ -43,6 +44,7 @@ routinesRouter.post('/', (req, res) => {
 
   materializeAhead();
   kickAutopilot();
+  kickRoutineSync(() => pushRoutine(Number(result.lastInsertRowid))); // onto Google Calendar
   res.status(201).json({ id: result.lastInsertRowid });
 });
 
@@ -70,6 +72,7 @@ routinesRouter.patch('/:id', (req, res) => {
   removeFutureOccurrences(Number(req.params.id));
   if (body.active !== false) materializeAhead();
   kickAutopilot();
+  kickRoutineSync(() => pushRoutine(Number(req.params.id)));
   res.json({ ok: true });
 });
 
@@ -77,5 +80,6 @@ routinesRouter.delete('/:id', (req, res) => {
   db.prepare('UPDATE routines SET active = 0 WHERE id = ?').run(req.params.id);
   removeAllUnratedOccurrences(Number(req.params.id));
   kickAutopilot();
+  kickRoutineSync(() => removeRoutineFromGoogle(Number(req.params.id)));
   res.json({ ok: true });
 });

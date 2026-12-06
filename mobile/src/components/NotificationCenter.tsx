@@ -150,12 +150,14 @@ export function NotificationCenter({ canVoice }: { canVoice: boolean }) {
                 </View>
                 <View style={[s.row, { gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }]}>
                   {a.free && <Button small label="Not now" onPress={() => dismiss(n.id)} style={{ backgroundColor: 'transparent' }} />}
-                  <Button
-                    small
-                    label={a.free ? 'Just add' : "I'll go anyway"}
-                    onPress={async () => (a.start && a.end ? finish(n, (await api.acceptInvite(a.personName, a.start, a.end)).message) : dismiss(n.id))}
-                    style={{ backgroundColor: 'transparent' }}
-                  />
+                  {!a.added && (
+                    <Button
+                      small
+                      label={a.free ? 'Just add' : "I'll go anyway"}
+                      onPress={async () => (a.start && a.end ? finish(n, (await api.acceptInvite(a.personName, a.start, a.end)).message) : dismiss(n.id))}
+                      style={{ backgroundColor: 'transparent' }}
+                    />
+                  )}
                   <Button
                     small
                     icon="content-copy"
@@ -170,11 +172,11 @@ export function NotificationCenter({ canVoice }: { canVoice: boolean }) {
                       small
                       primary
                       icon="send"
-                      label={a.free ? 'Say yes on WhatsApp' : 'Send on WhatsApp'}
+                      label={a.added ? 'Confirm on WhatsApp' : a.free ? 'Say yes on WhatsApp' : 'Send on WhatsApp'}
                       onPress={async () => {
                         const r = await api.sendInviteReply(a.chatName!, a.draft, a.sentAt).catch((e) => ({ ok: false, message: String(e) }));
                         if (!r.ok) return setToasts((t) => t.map((x) => (x.id === n.id ? { ...x, body: r.message } : x)));
-                        const added = a.free && a.start && a.end ? ` ${(await api.acceptInvite(a.personName, a.start, a.end)).message}` : '';
+                        const added = a.free && !a.added && a.start && a.end ? ` ${(await api.acceptInvite(a.personName, a.start, a.end)).message}` : '';
                         finish(n, r.message + added);
                       }}
                     />
@@ -261,6 +263,18 @@ export function NotificationCenter({ canVoice }: { canVoice: boolean }) {
               </View>
             )}
 
+            {a?.type === 'restore' && !!a.messages?.length && (
+              <View style={{ marginTop: 10, gap: 6 }}>
+                {a.messages.map((m) => (
+                  <View key={m.name} style={s.sunk}>
+                    <T small style={{ fontStyle: 'italic' }}>
+                      {a.messages!.length > 1 ? `${m.name}: ` : ''}“{m.text}”
+                    </T>
+                  </View>
+                ))}
+              </View>
+            )}
+
             {n.kind === 'suggestion' && a?.type !== 'invite' && a?.type !== 'tell' && (
               <View style={[s.row, { marginTop: 10, gap: 6, justifyContent: 'flex-end' }]}>
                 <Button small label="Not now" onPress={() => dismiss(n.id)} style={{ backgroundColor: 'transparent' }} />
@@ -274,6 +288,17 @@ export function NotificationCenter({ canVoice }: { canVoice: boolean }) {
                       dismiss(n.id);
                     }}
                   />
+                ) : a?.type === 'restore' && a.messages?.length ? (
+                  <>
+                    <Button small label="Just put it back" onPress={async () => finish(n, (await api.restoreParked(a.parkedId, a.date, false)).message)} />
+                    <Button
+                      small
+                      primary
+                      icon="send"
+                      label={`Bring back & tell ${a.messages.map((m) => m.name).join(' & ')}`}
+                      onPress={async () => finish(n, (await api.restoreParked(a.parkedId, a.date, true)).message)}
+                    />
+                  </>
                 ) : a?.type === 'restore' ? (
                   <Button small primary label="Bring back" onPress={async () => finish(n, (await api.restoreParked(a.parkedId, a.date)).message)} />
                 ) : (
@@ -282,7 +307,31 @@ export function NotificationCenter({ canVoice }: { canVoice: boolean }) {
               </View>
             )}
 
-            {n.kind === 'nudge' && n.event_id && (
+            {a?.type === 'estimate' && (
+              <View style={[s.row, { marginTop: 10, gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }]}>
+                <Button
+                  small
+                  label="Not quite"
+                  style={{ backgroundColor: 'transparent' }}
+                  onPress={() => {
+                    openSheet({ kind: 'rating', eventId: a.eventId });
+                    dismiss(n.id);
+                  }}
+                />
+                <Button
+                  small
+                  primary
+                  icon="check"
+                  label="Yes, about right"
+                  onPress={async () => {
+                    await api.rateEvent(a.eventId, { stars: a.stars, batteryDelta: a.batteryDelta, inferred: true });
+                    finish(n, 'Saved. That helps the predictions.');
+                  }}
+                />
+              </View>
+            )}
+
+            {n.kind === 'nudge' && n.event_id && a?.type !== 'estimate' && (
               <View style={[s.row, { marginTop: 10, gap: 6, justifyContent: 'flex-end' }]}>
                 {canVoice && (
                   <Button

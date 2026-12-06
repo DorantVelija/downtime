@@ -401,7 +401,12 @@ function parseMessages(doc, lang, now = Date.now(), ctx = {}) {
 const INVITE_RE =
   /\b(hang ?out|hang|meet( ?up)?|grab (a )?(coffee|drinks?|food|lunch|dinner|bite)|coffee|drinks?|dinner|lunch|brunch|come over|come with|join (us|me)|party|wanna|want to|down (for|to)|let'?s (go|do|get|meet|hang)|are (you|u) free|(you|u) free|plans (tonight|tomorrow|this))\b/i;
 const INVITE_NOT_RE = /\b(can'?t (make it|come)|rain ?check|next time|cancel)\b/i;
-const isInviteText = (t) => Boolean(t) && t.length <= 400 && INVITE_RE.test(t) && !INVITE_NOT_RE.test(t);
+/** Phones type curly apostrophes ("let’s do Saturday"): read them as plain ones. */
+const straightQuotes = (t) => String(t || '').replace(/[‘’‚‛`´]/g, "'");
+const isInviteText = (t) => Boolean(t) && t.length <= 400 && INVITE_RE.test(straightQuotes(t)) && !INVITE_NOT_RE.test(straightQuotes(t));
+/** A yes ("Sure!", "Yeah sounds good") to a time you suggested ("Could we do Saturday instead?"). */
+const AGREE_RE = /\b(yes|yeah|yea|yep|yup|sure|ok|okay|sounds (good|great|perfect)|perfect|deal|great|works( for me)?|let'?s do|see you)\b/i;
+const PROPOSAL_RE = /\b(could we do|can we do|how about|what about)\b/i;
 const minuteOf = (ts) => Math.floor(ts / 60_000);
 
 /** Every invite they sent since your last message (last 24 hours, at most 5), oldest first:
@@ -409,11 +414,22 @@ const minuteOf = (ts) => Math.floor(ts / 60_000);
  * messages are ever sent to the local server. */
 function findPendingInvites(msgs, now = Date.now()) {
   const found = [];
-  for (let i = msgs.length - 1; i >= 0 && found.length < 5; i--) {
+  const agreeing = [];
+  let replyTo = null;
+  for (let i = msgs.length - 1; i >= 0 && found.length + agreeing.length < 5; i--) {
     const m = msgs[i];
-    if (m.direction === 'out') break; // you replied after these
+    if (m.direction === 'out') {
+      replyTo = m.text || null; // you replied after these
+      break;
+    }
     if (now - m.ts > 24 * 3_600_000) break;
     if (isInviteText(m.text)) found.unshift({ text: m.text, ts: m.ts });
+    else if (m.text && m.text.length <= 400 && AGREE_RE.test(straightQuotes(m.text))) agreeing.unshift({ text: m.text, ts: m.ts });
+  }
+  // Answering a time you suggested: their yes counts too, and the server gets your suggestion
+  // (it puts the agreed plan in your calendar).
+  if (replyTo && PROPOSAL_RE.test(straightQuotes(replyTo)) && found.length + agreeing.length > 0) {
+    return [...found, ...agreeing].sort((a, b) => a.ts - b.ts).map((x) => ({ ...x, replyTo }));
   }
   return found;
 }
@@ -859,19 +875,22 @@ function startContentScript() {
 
   function showCard(c) {
     const r = c.r;
-    const clash = Boolean(r.conflict);
+    const added = Boolean(r.added);
+    const clash = Boolean(r.conflict) && !added;
     const asks = r.asks && r.asks.length > 1 ? r.asks.map((a) => a.label).join(' or ') : r.when.label;
     const el = document.createElement('div');
     el.className = 'c';
     el.innerHTML = `
-      <div class="tag ${clash ? 'bad' : 'ok'}">${clash ? (r.conflict === 'recharge_time' ? 'Recharge time' : 'Low-energy day') : 'You’re free'}</div>
-      <div class="t">${esc(displayName(c.chatName))} asked to meet ${esc(asks)}</div>
-      <div class="m">${esc(r.explanation)}</div>
+      <div class="tag ${clash ? 'bad' : 'ok'}">${added ? 'Added to your calendar' : clash ? (r.conflict === 'recharge_time' ? 'Recharge time' : 'Low-energy day') : 'You’re free'}</div>
+      <div class="t">${r.agreed ? `${esc(displayName(c.chatName))} said yes: ${esc(r.when.label)}` : `${esc(displayName(c.chatName))} asked to meet ${esc(asks)}`}</div>
+      <div class="m">${esc(added ? r.addedMessage || r.explanation : r.explanation)}</div>
       <textarea>${esc(r.draft || '')}</textarea>
       <div class="m status"></div>
       <div class="row">
         ${
-          clash
+          added
+            ? '<button class="p" data-a="send">Send</button>'
+            : clash
             ? '<button class="p" data-a="send">Send</button><button data-a="go">Go anyway</button>'
             : '<button class="p" data-a="send">Send &amp; add to calendar</button><button data-a="go">Just add</button>'
         }
@@ -905,7 +924,7 @@ function startContentScript() {
       toBackground({
         type: 'INVITE_NOTIFY',
         id: card.id,
-        title: `${displayName(card.chatName)} asked to meet ${asks}`,
+        title: r.agreed ? `${displayName(card.chatName)} said yes: ${r.when.label}` : `${displayName(card.chatName)} asked to meet ${asks}`,
         message: `${r.explanation} Reply: “${r.draft}”`,
         auto: clash && inviteMode === 'auto',
         free: !clash,
@@ -957,7 +976,7 @@ function startContentScript() {
     }
     markHandled(card);
     // You said yes: it goes in the calendar too (and the autopilot moves recharge time).
-    const added = !card.clash && res.status !== 'skipped' ? ` ${await addToCalendar(card)}` : '';
+    const added = !card.clash && !card.r.added && res.status !== 'skipped' ? ` ${await addToCalendar(card)}` : '';
     finishCard(card, res.message + added);
   }
 
@@ -979,6 +998,7 @@ function startContentScript() {
       personName: chatName,
       messages: fresh.map((i) => ({ text: i.text, sentAt: new Date(i.ts).toISOString() })),
       key: newest.key,
+      replyTo: newest.replyTo || undefined,
     });
     if (!r || !r.invite || !r.when || !r.draft || inviteMode === 'off') return;
     const now = cardFor(chatName);
@@ -1095,6 +1115,7 @@ if (typeof module !== 'undefined' && module.exports) {
     parseDividerDate,
     findPendingInvite,
     findPendingInvites,
+    isInviteText,
     inviteKey,
     youRepliedSince,
     parseListTime,

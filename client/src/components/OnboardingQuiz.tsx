@@ -242,7 +242,7 @@ export function OnboardingQuiz({ onDone }: { onDone: () => void }) {
             disabled={saving}
             className="ml-auto rounded-md bg-neutral-900 dark:bg-white dark:text-neutral-900 px-5 py-2 text-sm font-medium text-white disabled:opacity-50"
           >
-            {isLast ? (saving ? 'Saving...' : 'Finish') : 'Next'}
+            {isLast ? (saving ? 'Building your week…' : 'Finish') : 'Next'}
           </button>
         </div>
 

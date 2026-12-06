@@ -19,26 +19,21 @@ import { bufferReason } from '../people/traits.js';
 import { computeWeek } from '../scoring/forecast.js';
 import { getAutopilotSettings } from './settings.js';
 import { isGoogleConnected } from '../calendar/googleClient.js';
-import { pushEventToGoogle, deleteEventFromGoogle, updateEventTimesOnGoogle } from '../calendar/sync.js';
+import { pushEventToGoogle, deleteEventFromGoogle, updateEventTimesOnGoogle, updateEventTextOnGoogle } from '../calendar/sync.js';
 import { notify } from '../notifications.js';
-import { getPreferences } from '../routes/preferences.js';
+import { chooseMethod, methodLabel, indoorAlternative, learnRecoveryMethods, METHODS } from '../learning/recoveryMethods.js';
+import { rainDuring } from '../learning/weather.js';
 
-const RECHARGE_IDEAS: Record<string, string> = {
-  alone_time: 'alone time',
-  sleep: 'a nap',
-  exercise: 'a workout',
-  nature: 'a walk outside',
-  screen_time: 'a show or a game',
-  creative: 'something creative',
-};
-
-/** Suggests what to do in the block, from how you said you recharge in the quiz
- * (rotating through your answers so it isn't always the same). */
-function rechargeIdea(seed: number): string {
-  const methods = (getPreferences().recoveryMethods ?? []).filter((m) => RECHARGE_IDEAS[m]);
-  if (methods.length === 0) return 'me time';
-  return RECHARGE_IDEAS[methods[seed % methods.length]];
+/** What to do in the block, from how you said you recharge (Settings / the quiz): the one
+ * that works best for you first once the app has learned it, otherwise taking turns; an
+ * outdoor idea is skipped when rain is expected. Returns the method and the reason text. */
+async function rechargeIdea(seed: number, slot: { start: string; end: string }): Promise<{ method: string | null; text: string }> {
+  const pick = await chooseMethod(seed, slot.start, slot.end);
+  return { method: pick.method, text: ` Recharge idea: ${methodLabel(pick.method)}${pick.note ? ` (${pick.note})` : ''}.` };
 }
+
+const blockDescription = (reason: string) =>
+  `${reason}\n\nAdded automatically by Downtime. Delete it here or in the app to opt out; the app won't add it back.`;
 
 export interface BlockRow {
   id: number;
@@ -51,6 +46,9 @@ export interface BlockRow {
   overridden: number;
   reason: string | null;
   kind: 'after_event' | 'protect_day';
+  /** What it suggests doing ('nature' = a walk outside...). */
+  method: string | null;
+  weather_note: string | null;
 }
 
 const MIN_BLOCK_MIN = 30;
@@ -111,10 +109,10 @@ async function pushBlock(blockId: number): Promise<void> {
 
   try {
     const googleEventId = await pushEventToGoogle({
-      title: `Downtime: ${rechargeIdea(blockId)}`,
+      title: `Downtime: ${methodLabel(block.method)}`,
       start: block.start,
       end: block.end,
-      description: `${block.reason ?? `Recovery time after "${block.after_title}".`}\n\nAdded automatically by Downtime. Delete it here or in the app to opt out; the app won't add it back.`,
+      description: blockDescription(block.reason ?? `Recovery time after "${block.after_title}".`),
       visibility: 'private',
       isRecoveryBlock: true,
     });
@@ -146,13 +144,20 @@ async function removeBlock(block: BlockRow): Promise<void> {
   db.prepare('DELETE FROM recovery_blocks WHERE id = ?').run(block.id);
 }
 
-function insertBlock(eventId: number, slot: { start: string; end: string }, reason: string, kind: BlockRow['kind'], origin = 'auto'): number {
+function insertBlock(
+  eventId: number,
+  slot: { start: string; end: string },
+  reason: string,
+  kind: BlockRow['kind'],
+  origin = 'auto',
+  method: string | null = null
+): number {
   const result = db
     .prepare(
-      `INSERT INTO recovery_blocks (after_event_id, start, end, status, origin, overridden, reason, kind)
-       VALUES (?, ?, ?, 'accepted', ?, 0, ?, ?)`
+      `INSERT INTO recovery_blocks (after_event_id, start, end, status, origin, overridden, reason, kind, method)
+       VALUES (?, ?, ?, 'accepted', ?, 0, ?, ?, ?)`
     )
-    .run(eventId, slot.start, slot.end, origin, reason, kind);
+    .run(eventId, slot.start, slot.end, origin, reason, kind, method);
   return Number(result.lastInsertRowid);
 }
 
@@ -189,6 +194,24 @@ export function runAutopilot(): Promise<AutopilotResult> {
   return running;
 }
 
+/** A fresh run (after one that's already going, which may have used older settings). */
+export async function runAutopilotFresh(): Promise<AutopilotResult> {
+  if (running) await running.catch(() => undefined);
+  return runAutopilot();
+}
+
+/** Autopilot switched off: the blocks it made by itself that you never touched come off your
+ * calendar (and Google). Ones you kept, resized or added yourself stay; switching it back on
+ * adds the rest again. */
+export async function clearAutoBlocks(): Promise<number> {
+  if (running) await running.catch(() => undefined);
+  const rows = db
+    .prepare("SELECT * FROM recovery_blocks WHERE origin = 'auto' AND overridden = 0 AND status = 'accepted' AND end > ?")
+    .all(new Date().toISOString()) as BlockRow[];
+  for (const b of rows) await removeBlock(b);
+  return rows.length;
+}
+
 /** Fire-and-forget variant for request handlers that shouldn't wait on Google calls. */
 export function kickAutopilot(): void {
   runAutopilot().catch((err) => console.warn('[autopilot] run failed:', err instanceof Error ? err.message : err));
@@ -198,6 +221,11 @@ async function runOnce(): Promise<AutopilotResult> {
   const settings = getAutopilotSettings();
   const result: AutopilotResult = { enabled: settings.enabled, created: 0, updated: 0, removed: 0, ranAt: new Date().toISOString() };
   if (!settings.enabled) return result;
+  try {
+    learnRecoveryMethods(); // which recharge works for you (throttled; feeds the forecast)
+  } catch (err) {
+    console.warn('[autopilot] learning recharge methods failed:', err instanceof Error ? err.message : err);
+  }
 
   const { events, simEvents, forecast } = computeWeek();
   const now = Date.now();
@@ -257,15 +285,15 @@ async function runOnce(): Promise<AutopilotResult> {
     const slot = placeSlot(new Date(event.end), minutes, events, event.id);
     if (!slot) continue;
 
-    const idea = ` Recharge idea: ${rechargeIdea(event.id)}.`;
+    const idea = await rechargeIdea(event.id, slot);
     const reasonBase =
       personReason && cost < settings.costThreshold
         ? `${personReason.charAt(0).toUpperCase()}${personReason.slice(1)}.`
         : cost >= 100
         ? `"${event.title}" is predicted to drain more than a full battery.`
         : `"${event.title}" is predicted to drain ~${Math.round(cost)}% of your battery.`;
-    const reason = reasonBase + idea;
-    const blockId = insertBlock(event.id, slot, reason, 'after_event');
+    const reason = reasonBase + idea.text;
+    const blockId = insertBlock(event.id, slot, reason, 'after_event', 'auto', idea.method);
     touchedBlockIds.add(blockId);
     await pushBlock(blockId);
     result.created += 1;
@@ -304,8 +332,9 @@ async function runOnce(): Promise<AutopilotResult> {
     const slot = placeSlot(from, 120, events);
     if (!slot) continue;
 
-    const reason = `${fmtDay(slot.start)} is forecast to end at ${day.endOfDayBattery}% battery, so the evening is protected.`;
-    const blockId = insertBlock(anchor.id, slot, reason, 'protect_day');
+    const idea = await rechargeIdea(anchor.id, slot);
+    const reason = `${fmtDay(slot.start)} is forecast to end at ${day.endOfDayBattery}% battery, so the evening is protected.${idea.text}`;
+    const blockId = insertBlock(anchor.id, slot, reason, 'protect_day', 'auto', idea.method);
     await pushBlock(blockId);
     result.created += 1;
     notify('autopilot', `Protected ${fmtDay(slot.start)} evening`, `${fmtTime(slot.start)}–${fmtTime(slot.end)}. ${reason}`, {
@@ -321,6 +350,36 @@ async function runOnce(): Promise<AutopilotResult> {
       await removeBlock(block);
       result.removed += 1;
     }
+  }
+
+  // Rain: an outdoor recharge idea in the next two days becomes the next indoor one. The time
+  // stays protected; only the suggestion (and its title on Google) changes. Not flipped back.
+  const outdoor = Object.keys(METHODS).filter((m) => METHODS[m].outdoor);
+  const soon = db
+    .prepare(
+      `SELECT * FROM recovery_blocks WHERE status = 'accepted' AND start > ? AND start < ?
+       AND method IN (${outdoor.map(() => '?').join(', ')})`
+    )
+    .all(new Date().toISOString(), new Date(now + 48 * 3_600_000).toISOString(), ...outdoor) as BlockRow[];
+  for (const b of soon) {
+    if ((await rainDuring(b.start, b.end)) !== true) continue;
+    const next = indoorAlternative(b.method!);
+    const from = methodLabel(b.method);
+    const to = methodLabel(next);
+    const reason = `${(b.reason ?? '').replace(/\s*Recharge idea: .*$/s, '')} Recharge idea: ${to} (rain expected, so not ${from}).`.trim();
+    db.prepare("UPDATE recovery_blocks SET method = ?, weather_note = 'rain', reason = ? WHERE id = ?").run(next, reason, b.id);
+    if (b.google_event_id && isGoogleConnected()) {
+      try {
+        await updateEventTextOnGoogle(b.google_event_id, `Downtime: ${to}`, blockDescription(reason));
+      } catch (err) {
+        console.warn('[autopilot] renaming block on Google failed:', err instanceof Error ? err.message : err);
+      }
+    }
+    notify('autopilot', `Rain expected: ${to} instead of ${from}`, `${fmtDay(b.start)} ${fmtTime(b.start)}–${fmtTime(b.end)}. Your recharge time stays; only the idea changed.`, {
+      eventId: b.after_event_id,
+      dedupeKey: `rain-${b.id}`,
+    });
+    result.updated += 1;
   }
 
   // Retry pushes that failed earlier (e.g. Google connected after the block was made).

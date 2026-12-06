@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { db } from '../db/client.js';
 import { notify } from '../notifications.js';
+import { estimateRating, estimateText, worthWaiting, type RatingEstimate } from '../learning/autoRating.js';
 
 const PROMPT_DELAY_MIN = 15;
 const NUDGE_LOOKBACK_HOURS = 24; // don't nudge about things that ended days ago
@@ -38,18 +39,30 @@ export function runNudges(): number {
   const lookback = new Date(Date.now() - NUDGE_LOOKBACK_HOURS * 3_600_000).toISOString();
   const due = db
     .prepare(
-      `SELECT e.id, e.title FROM events e
+      `SELECT e.id, e.title, e.start, e.end FROM events e
        LEFT JOIN ratings r ON r.event_id = e.id
        WHERE e.end <= ? AND e.end >= ? AND r.event_id IS NULL AND e.source != 'routine' AND e.prompt_dismissed = 0`
     )
-    .all(cutoff, lookback) as DueEvent[];
+    .all(cutoff, lookback) as (DueEvent & { start: string; end: string })[];
 
+  const asked = db.prepare('SELECT 1 FROM notifications WHERE dedupe_key = ?');
   let sent = 0;
   for (const event of due) {
-    const created = notify('nudge', `How was "${event.title}"?`, 'Tap to rate it, or check in by voice. Takes 20 seconds.', {
-      eventId: event.id,
-      dedupeKey: `nudge-${event.id}`,
-    });
+    if (asked.get(`nudge-${event.id}`)) continue;
+    // Texting and scrolling after it may still come in: wait (up to 2h) so the nudge can say
+    // what we think instead of asking from scratch.
+    if (worthWaiting(event)) continue;
+    const est = estimateRating(event.id);
+    const created = est
+      ? notify('nudge', `How was "${event.title}"?`, estimateText(est), {
+          eventId: event.id,
+          dedupeKey: `nudge-${event.id}`,
+          action: { type: 'estimate', eventId: event.id, batteryDelta: est.batteryDelta, stars: est.stars, cost: est.cost },
+        })
+      : notify('nudge', `How was "${event.title}"?`, 'Tap to rate it, or check in by voice. Takes 20 seconds.', {
+          eventId: event.id,
+          dedupeKey: `nudge-${event.id}`,
+        });
     if (created) {
       sent += 1;
       console.log(`[nudge] How was "${event.title}"?`);
@@ -69,7 +82,8 @@ export function startPostEventPromptScheduler(): void {
   console.log('[scheduler] post-event nudge cron started (every 1 min, 15 min after an event ends)');
 }
 
-// GET /api/pending-prompts — the UI's "unrated queue" reads this directly.
-export function getPendingPrompts(): DueEvent[] {
-  return findDuePrompts();
+// GET /api/pending-prompts — the UI's "unrated queue" reads this directly. Each comes with the
+// app's guess when there's something to go on, so confirming is one tap.
+export function getPendingPrompts(): (DueEvent & { estimate: RatingEstimate | null })[] {
+  return findDuePrompts().map((e, i) => ({ ...e, estimate: i < 25 ? estimateRating(e.id) : null }));
 }

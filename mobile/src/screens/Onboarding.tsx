@@ -198,7 +198,7 @@ export function OnboardingScreen({ onDone }: { onDone: () => void }) {
         <View style={[s.row, { marginTop: 20 }]}>
           <Button label="Skip for now" onPress={finish} disabled={saving} style={{ backgroundColor: 'transparent' }} />
           {i > 0 && <Button label="Back" onPress={() => setI(i - 1)} style={{ marginLeft: 'auto', backgroundColor: 'transparent' }} />}
-          <Button label={isLast ? (saving ? 'Saving…' : 'Finish') : 'Next'} primary busy={saving} onPress={isLast ? finish : () => setI(i + 1)} style={{ marginLeft: i > 0 ? 6 : 'auto', paddingHorizontal: 24 }} />
+          <Button label={isLast ? (saving ? 'Building your week…' : 'Finish') : 'Next'} primary busy={saving} onPress={isLast ? finish : () => setI(i + 1)} style={{ marginLeft: i > 0 ? 6 : 'auto', paddingHorizontal: 24 }} />
         </View>
         <T small faint style={{ textAlign: 'center', marginTop: 16 }}>
           This just gives the app a starting point. Your actual ratings always matter more over time. Change any of this later in Settings.

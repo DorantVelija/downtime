@@ -16,6 +16,7 @@ import { startCalendarSyncScheduler } from './scheduler/calendarSync.js';
 import { startRoutineMaterializationScheduler } from './scheduler/routineMaterialization.js';
 import { notificationsRouter } from './notifications.js';
 import { wellbeingRouter } from './wellbeing.js';
+import { demoRouter } from './routes/demo.js';
 import { planRouter } from './routes/plan.js';
 import { invitesRouter } from './routes/invites.js';
 import { startBriefingScheduler } from './scheduler/briefing.js';
@@ -43,6 +44,7 @@ app.use('/api/routines', routinesRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/wellbeing', wellbeingRouter);
 app.use('/api/plan', planRouter);
+app.use('/api/demo', demoRouter);
 app.use('/api/invites', invitesRouter);
 
 const port = Number(process.env.PORT ?? 4000);

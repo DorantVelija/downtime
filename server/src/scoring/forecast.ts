@@ -1,6 +1,7 @@
 import { db } from '../db/client.js';
 import { predictEventCost, getAttendeeIds, type EventRow } from './costModel.js';
-import { simulateWeek, moodFromForecast, type SimEvent, type DayForecast } from './batterySim.js';
+import { simulateWeek, moodFromForecast, type SimEvent, type DayForecast, type BlockBonus } from './batterySim.js';
+import { methodRate } from '../learning/recoveryMethods.js';
 import { getPreferences } from '../routes/preferences.js';
 import { materializeRoutines } from '../routines/materialize.js';
 import { getEnergySignals, adjustBattery, type EnergySignals } from '../wellbeing.js';
@@ -60,6 +61,19 @@ export interface WeekSnapshot {
   simEvents: SimEvent[];
   signals: EnergySignals;
   modelBattery: number;
+  blockBonus: BlockBonus[];
+}
+
+/** Upcoming recharge blocks whose method has its own learned rate: the difference from the
+ * global rate per hour (free time already counts them at the global rate). */
+function recoveryBlockBonus(from: Date, to: Date): BlockBonus[] {
+  const g = getRecoveryRate();
+  const rows = db
+    .prepare("SELECT start, end, method FROM recovery_blocks WHERE status = 'accepted' AND method IS NOT NULL AND end > ? AND start < ?")
+    .all(from.toISOString(), to.toISOString()) as { start: string; end: string; method: string }[];
+  return rows
+    .map((r) => ({ start: r.start < from.toISOString() ? from.toISOString() : r.start, end: r.end, extraPerHour: methodRate(r.method) - g }))
+    .filter((b) => Math.abs(b.extraPerHour) >= 0.05);
 }
 
 /** One shared computation of "this week" used by the Week tab, the autopilot and the
@@ -86,6 +100,7 @@ export function computeWeek(): WeekSnapshot {
   const modelBattery = computeBatteryNow();
   const signals = getEnergySignals(now);
   const batteryNow = adjustBattery(modelBattery, signals);
-  const forecast = simulateWeek(batteryNow, simEvents, getRecoveryRate(), now, 7, getPreferences(), signals.dayAdjust);
-  return { batteryNow, forecast, mood: moodFromForecast(forecast), events, simEvents, signals, modelBattery };
+  const blockBonus = recoveryBlockBonus(now, weekEnd);
+  const forecast = simulateWeek(batteryNow, simEvents, getRecoveryRate(), now, 7, getPreferences(), signals.dayAdjust, blockBonus);
+  return { batteryNow, forecast, mood: moodFromForecast(forecast), events, simEvents, signals, modelBattery, blockBonus };
 }

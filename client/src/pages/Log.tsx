@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '../components/Icon';
-import { api, deleteTellsText, type EventWithPrediction } from '../api';
+import { api, deleteTellsText, type EventWithPrediction, type RatingEstimate } from '../api';
 import { emitOpenRating } from '../appEvents';
 
 export function Log() {
   const [past, setPast] = useState<EventWithPrediction[]>([]);
-  const [pending, setPending] = useState<{ id: number; title: string; start?: string }[]>([]);
+  const [pending, setPending] = useState<{ id: number; title: string; start?: string; estimate?: RatingEstimate | null }[]>([]);
 
   async function refresh() {
     const from = new Date(Date.now() - 30 * 86_400_000).toISOString();
@@ -18,6 +18,12 @@ export function Log() {
   useEffect(() => {
     refresh();
   }, []);
+
+  /** "We think about 30%. Right?" -> Yes: saved as the rating in one tap. */
+  async function confirmEstimate(id: number, est: RatingEstimate) {
+    await api.rateEvent(id, { stars: est.stars, batteryDelta: est.batteryDelta, inferred: true });
+    refresh();
+  }
 
   async function skip(id: number) {
     await api.dismissPrompt(id);
@@ -68,17 +74,27 @@ export function Log() {
                 key={p.id}
                 className="card flex items-center justify-between gap-2 px-4 py-2.5 text-sm"
               >
-                <span>
+                <span className="min-w-0">
                   {p.title}
                   {p.start && (
                     <span className="ml-1 text-xs text-neutral-500 dark:text-neutral-400">
                       {new Date(p.start).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}
                     </span>
                   )}
+                  {p.estimate && (
+                    <span className="block text-xs text-neutral-500 dark:text-neutral-400" title={p.estimate.reasons.join(', ')}>
+                      {p.estimate.question}
+                    </span>
+                  )}
                 </span>
                 <span className="flex flex-shrink-0 gap-1.5">
-                  <button onClick={() => emitOpenRating(p.id)} className="btn-primary px-3 py-1 text-xs">
-                    Rate
+                  {p.estimate && (
+                    <button onClick={() => confirmEstimate(p.id, p.estimate!)} className="btn-primary px-3 py-1 text-xs">
+                      Yes
+                    </button>
+                  )}
+                  <button onClick={() => emitOpenRating(p.id)} className={p.estimate ? 'btn-ghost px-3 py-1 text-xs' : 'btn-primary px-3 py-1 text-xs'}>
+                    {p.estimate ? 'Not quite' : 'Rate'}
                   </button>
                   <button
                     onClick={() => skip(p.id)}

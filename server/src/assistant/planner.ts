@@ -194,7 +194,7 @@ export function explainDay(date: string): DayExplanation | null {
     .all() as { start: string; end: string; reason: string | null }[]).filter((b) => dateKey(new Date(b.start)) === date);
 
   const drains = items.filter((x) => x.cost > 0).sort((a, b) => b.cost - a.cost);
-  const recovery = Math.round(day.freeHours * rate);
+  const recovery = Math.round(day.freeHours * rate + (day.methodBonus ?? 0));
   const label = dayWord(date);
   const Label = label.charAt(0).toUpperCase() + label.slice(1);
 

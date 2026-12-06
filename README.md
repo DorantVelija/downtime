@@ -59,6 +59,60 @@ works with zero keys if you skip them:
   Google Calendar counts only if Google says *you* deleted it in the last 30 minutes; older
   deletions ask first, and someone else cancelling their meeting tells nobody. Past plans
   never message anyone.
+- **Learns without asking** (`server/src/learning/`):
+  - *Auto-rating*: for a plan you didn't rate, the app estimates what it cost you from your
+    heart rate and HRV during it (not for workouts or walks), how you texted afterwards
+    (slower than usual, short with the people who were there, or warm), and how much you
+    scrolled on your phone in the two hours after, against your usual. The nudge then says
+    "We think this one cost you about 30%. Right?" with **Yes, about right** (one tap, saved
+    as the rating) or **Not quite** (the rating sheet). The Log tab shows the same. When those
+    sources are active, the nudge waits up to 2 hours after the plan so they can count.
+    Heart readings and hourly phone screen time come in through the wellness webhook
+    (`heartRate`, `hrvSamples`, `samples`, `screenTimeByHour`, or Health Auto Export's
+    `heart_rate`); the demo health data fills them too.
+  - *Which recharge works*: every recovery block remembers its idea (walk, nap, show...).
+    Next-day HRV and energy check-ins after each block become a recovery rate per idea
+    (shrunk toward the global rate until there are a few), used by the forecast, and the
+    best idea is suggested first. Settings shows it under "What recharges you"; voice: "what
+    recharges me best?".
+  - *Weather*: with a city set in Settings (Open-Meteo, free, no key; only the city's
+    coordinates are sent), "a walk outside" in the next two days becomes your next indoor
+    idea when rain is expected, also renamed on Google, with a notification.
+- **Routines on Google Calendar** (`server/src/calendar/routineSync.ts`): each routine (e.g. uni
+  Mon–Fri 9–12) is one repeating Google event, added when you create it (or at the next sync for
+  older ones), updated when you edit it, removed when you delete it; deleting one day removes that
+  day on Google too. The pull sync skips it, so nothing is doubled. Sleep stays off the calendar.
+- **Presentation demo** (Settings → Presentation demo, `server/src/demo/presentation.ts`,
+  `POST /api/demo/load` / `POST /api/demo/clear`): adds demo people (Lena, Marko, Sara), weeks of
+  rated plans, body data, recharge history and plans this week next to your real calendar, then lets
+  every automation run on it (estimates, recharge learning, simulated rain, Fix my week, bring back,
+  a charger). Demo people never get real WhatsApp messages, and while it's loaded Fix my week leaves
+  plans with your real chat contacts alone. Clear removes exactly what it added (also from Google)
+  and restores your recharge settings and learned costs. **Reset everything to demo**
+  (`POST /api/demo/reset {confirm:'RESET'}`) first backs up the database to `server/backups/`,
+  deletes all app data (keeps settings and the Google connection) and your own Google Calendar
+  events (their list is saved next to the backup; guests aren't notified), then loads the demo
+  week and puts it on Google. While the demo is loaded the autopilot adds recharge time after
+  anything costing 25%+ (instead of 40%), so switching it off and on visibly removes and re-adds
+  ~10 blocks (off removes the untouched blocks it made; on adds them back).
+- **New account = fresh start + survey** (`routes/calendar.ts` callback, `startNewAccount` /
+  `loadPendingDemo`): signing in with a different Google account than last time backs up the
+  database, clears the app's data, shows the survey again and turns the autopilot on. Finishing the
+  survey loads the demo built on the answers (favourite / least favourite activities, social
+  energy, group size and out vs in tilt the rated history; the recharge ideas are the ones picked).
+  Disconnect takes the demo off that account's Google Calendar first and remembers a real chat
+  used as the demo friend for the next account.
+- **Adds good time, not just blocks bad time** (`server/src/assistant/chargers.ts`, 10:00 daily):
+  - *Your chargers*: someone who energizes or calms you (People traits), not seen for 3+
+    weeks and with nothing planned, gets a drafted invite for this week's best green
+    evening ("Time to see Shemsije?", with Copy / Send on WhatsApp). Voice: "who should I see?"
+    (asks before sending).
+  - *Parked plans come back with a message*: when a cancelled plan fits on a good day, the
+    suggestion shows what each person on it would get ("About our dinner I had to cancel:
+    could we do Thursday at 7 PM instead?") with **Bring back & tell Ana** or **Just put it
+    back**. Same in the Parked list and by voice ("bring back dinner", then "yes" or "just put
+    it back"). Nothing is sent without that tap. `POST /api/plan/good-time` makes today's
+    suggestions right away.
 - **ElevenLabs** — in-browser voice conversation for post-event check-ins (talk instead of
   tapping stars). Without a key, use the regular tap-to-rate flow.
 - **Anthropic/OpenAI** — real LLM labelling of event descriptions and WhatsApp personality

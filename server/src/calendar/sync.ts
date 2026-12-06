@@ -4,6 +4,7 @@ import { getAuthenticatedClient, markSynced } from './googleClient.js';
 import { extractEventInfo } from '../llm/labeler.js';
 import { peopleOf, askToTell, fromChats, tellPeople } from '../assistant/tellPeople.js';
 import type { EventRow } from '../scoring/costModel.js';
+import { pushMissingRoutines, routineGoogleIds, ROUTINE_MARKER_KEY } from './routineSync.js';
 
 export interface GCalEvent {
   id: string;
@@ -18,6 +19,8 @@ export interface GCalEvent {
   attendees?: { email?: string | null; displayName?: string | null; self?: boolean | null }[] | null;
   organizer?: { email?: string | null; self?: boolean | null } | null;
   extendedProperties?: { private?: Record<string, string> | null } | null;
+  /** Set on each day of a repeating event (e.g. our routines). */
+  recurringEventId?: string | null;
 }
 
 /** Marker put on every recovery block we push, so the pull sync never re-imports our own
@@ -41,10 +44,14 @@ function resolvePersonIdByEmail(email: string, displayName?: string | null): num
  * attendees to people. Calendar events never overwrite a rating a user already gave.
  * Then pushes the plans that exist here but not on Google yet (see pushMissingToGoogle). */
 export async function syncGoogleCalendar(from: Date, to: Date): Promise<{ synced: number; removed: number; pushed: number }> {
+  const paused = db.prepare("SELECT value FROM app_settings WHERE key = 'sync_paused_until'").get() as { value: string } | undefined;
+  if (paused && Number(paused.value) > Date.now()) return { synced: 0, removed: 0, pushed: 0 }; // demo reset running
   const client = getAuthenticatedClient();
   if (!client) throw new Error('Google Calendar not connected');
 
   const calendar = google.calendar({ version: 'v3', auth: client });
+  // Routines go up as repeating events first (their days are skipped when pulling below).
+  await pushMissingRoutines();
   // Deleted events too (showDeleted): Google marks them 'cancelled', which is how a plan you
   // deleted in Google Calendar is told apart from one that's just outside this window (or
   // from another Google account). Up to 1,000 events.
@@ -89,8 +96,11 @@ export async function applyGoogleList(events: GCalEvent[], complete: boolean, fr
     }[]).map((r) => r.google_event_id)
   );
 
+  const routineIds = routineGoogleIds();
   for (const ev of events) {
     if (!ev.id || ourBlockIds.has(ev.id) || ev.extendedProperties?.private?.[RECOVERY_MARKER_KEY]) continue;
+    // Our routines' days: the routine is already in the app.
+    if (routineIds.has(ev.id) || (ev.recurringEventId && routineIds.has(ev.recurringEventId)) || ev.extendedProperties?.private?.[ROUTINE_MARKER_KEY]) continue;
     if (ev.status === 'cancelled') {
       deletedOnGoogle.set(ev.id, ev.updated ? Date.parse(ev.updated) : 0);
       continue;
@@ -321,6 +331,18 @@ export async function deleteEventFromGoogle(googleEventId: string): Promise<void
     if (status === 404 || status === 410) return;
     throw err;
   }
+}
+
+/** Renames an event we pushed (a recovery block whose recharge idea changed). */
+export async function updateEventTextOnGoogle(googleEventId: string, summary: string, description?: string): Promise<void> {
+  const client = getAuthenticatedClient();
+  if (!client) throw new Error('Google Calendar not connected');
+  const calendar = google.calendar({ version: 'v3', auth: client });
+  await calendar.events.patch({
+    calendarId: 'primary',
+    eventId: googleEventId,
+    requestBody: { summary, ...(description !== undefined ? { description } : {}) },
+  });
 }
 
 /** Moves/resizes an event we previously pushed (used when the autopilot or the user

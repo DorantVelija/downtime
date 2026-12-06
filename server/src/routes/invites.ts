@@ -6,20 +6,29 @@ export const invitesRouter = Router();
 
 // POST /api/invites/check { personName, text, sentAt?, key? } or { personName, messages: [{ text, sentAt }], key? }
 // — from the WhatsApp extension: the newest unanswered messages from them, oldest first.
-invitesRouter.post('/check', (req, res) => {
-  const { personName, text, sentAt, messages, key } = req.body as {
+invitesRouter.post('/check', async (req, res) => {
+  const { personName, text, sentAt, messages, key, replyTo } = req.body as {
     personName?: string;
     text?: string;
     sentAt?: string;
     messages?: { text?: string; sentAt?: string }[];
     key?: string;
+    /** Your last message in the chat, when theirs answer it ("Could we do Saturday instead?"). */
+    replyTo?: string;
   };
   const list = (Array.isArray(messages) ? messages : [{ text, sentAt }])
     .filter((m) => m && typeof m.text === 'string' && m.text.trim())
     .slice(-5)
     .map((m) => ({ text: String(m.text).slice(0, 400), sentAt: typeof m.sentAt === 'string' ? m.sentAt : undefined }));
   if (!personName || !list.length) return res.status(400).json({ error: 'personName and text (or messages) required' });
-  res.json(checkInviteAndNotify(String(personName).slice(0, 80), list, key ? String(key).slice(0, 160) : undefined));
+  res.json(
+    await checkInviteAndNotify(
+      String(personName).slice(0, 80),
+      list,
+      key ? String(key).slice(0, 160) : undefined,
+      typeof replyTo === 'string' && replyTo.trim() ? replyTo.slice(0, 400) : undefined
+    )
+  );
 });
 
 // POST /api/invites/accept { personName, start, end, title? } — "Go anyway".

@@ -72,5 +72,17 @@ export function startBriefingScheduler(): void {
     }
   });
 
-  console.log('[scheduler] briefings (08:00, 21:00) and rebalance suggestions (every 2h) started');
+  // 10:00: add good time, not just block bad time. Someone who energizes you that you haven't
+  // seen in weeks (on a green day), and a parked plan that fits again. At most one of each.
+  cron.schedule('0 10 * * *', async () => {
+    try {
+      const { suggestChargers, suggestRestores } = await import('../assistant/chargers.js');
+      suggestChargers(1);
+      suggestRestores(1);
+    } catch (err) {
+      console.warn('[briefing] good-time suggestions failed:', err instanceof Error ? err.message : err);
+    }
+  });
+
+  console.log('[scheduler] briefings (08:00, 21:00), good-time ideas (10:00) and rebalance suggestions (every 2h) started');
 }
