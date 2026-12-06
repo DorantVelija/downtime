@@ -56,6 +56,26 @@ const LATEST_HOUR = 23; // don't schedule "me time" into the night; sleep covers
 const HYSTERESIS = 5; // % below threshold before an auto-block is taken away again
 
 /** Bigger drain -> longer buffer. */
+/** How you said you feel (tap, voice or the auto check-in), for the next 12 hours. */
+export function setEnergyMood(level: number): void {
+  db.prepare(
+    "INSERT INTO app_settings (key, value) VALUES ('energy_mood', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  ).run(JSON.stringify({ level, at: Date.now() }));
+}
+
+/** 'good' (4-5) or 'low' (1-2) if you said so in the last 12 hours, else null. */
+export function energyMood(): 'good' | 'low' | null {
+  const row = db.prepare("SELECT value FROM app_settings WHERE key = 'energy_mood'").get() as { value: string } | undefined;
+  if (!row) return null;
+  try {
+    const { level, at } = JSON.parse(row.value) as { level: number; at: number };
+    if (Date.now() - at > 12 * 3_600_000) return null;
+    return level >= 4 ? 'good' : level <= 2 ? 'low' : null;
+  } catch {
+    return null;
+  }
+}
+
 export function bufferMinutesFor(cost: number): number {
   if (cost >= 80) return 180;
   if (cost >= 65) return 120;
@@ -230,6 +250,12 @@ async function runOnce(): Promise<AutopilotResult> {
   const { events, simEvents, forecast } = computeWeek();
   const now = Date.now();
   const touchedBlockIds = new Set<number>();
+  // How you feel right now changes today's and tomorrow's recharge time: feeling good, it's
+  // shorter and only bigger plans get it; feeling low, it's longer and more plans get it.
+  const mood = energyMood();
+  const moodUntil = new Date();
+  moodUntil.setDate(moodUntil.getDate() + 2);
+  moodUntil.setHours(0, 0, 0, 0);
 
   // --- 1-4: one buffer after each draining event --------------------------------------
   for (let i = 0; i < events.length; i++) {
@@ -239,8 +265,12 @@ async function runOnce(): Promise<AutopilotResult> {
     // Seeing someone you find stressful/demanding/draining always gets recharge time after,
     // even when the plan itself is short (cost >= 10).
     const personReason = cost >= 10 ? bufferReason(getAttendeeIds(event.id)) : null;
-    const wantsBuffer = cost >= settings.costThreshold || personReason !== null;
-    const minutesWanted = personReason ? Math.max(60, bufferMinutesFor(cost)) : bufferMinutesFor(cost);
+    const m = new Date(event.start) < moodUntil ? mood : null;
+    const threshold = settings.costThreshold + (m === 'good' ? 15 : m === 'low' ? -10 : 0);
+    const wantsBuffer = cost >= threshold || personReason !== null;
+    let minutesWanted = personReason ? Math.max(60, bufferMinutesFor(cost)) : bufferMinutesFor(cost);
+    if (m === 'good') minutesWanted = Math.max(30, minutesWanted - 30);
+    if (m === 'low') minutesWanted += 30;
 
     const existing = db
       .prepare("SELECT * FROM recovery_blocks WHERE after_event_id = ? AND kind = 'after_event' ORDER BY id DESC LIMIT 1")
@@ -262,7 +292,7 @@ async function runOnce(): Promise<AutopilotResult> {
 
       if (new Date(existing.start).getTime() <= now) continue; // already underway: leave it
 
-      if (!personReason && cost < settings.costThreshold - HYSTERESIS) {
+      if (!personReason && cost < threshold - HYSTERESIS) {
         await removeBlock(existing);
         result.removed += 1;
         continue;
@@ -287,7 +317,7 @@ async function runOnce(): Promise<AutopilotResult> {
 
     const idea = await rechargeIdea(event.id, slot);
     const reasonBase =
-      personReason && cost < settings.costThreshold
+      personReason && cost < threshold
         ? `${personReason.charAt(0).toUpperCase()}${personReason.slice(1)}.`
         : cost >= 100
         ? `"${event.title}" is predicted to drain more than a full battery.`

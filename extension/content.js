@@ -448,7 +448,15 @@ function inviteKey(chatName, m) {
 
 /** Did you write anything in this chat since `ts` (same minute or later)? */
 function youRepliedSince(msgs, ts) {
-  return msgs.some((m) => m.direction === 'out' && minuteOf(m.ts) >= minuteOf(ts));
+  // In chat order, not by the clock: WhatsApp times are per minute, so a reply you sent to an
+  // earlier invite in the same minute must not count as answering this one.
+  let at = -1;
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (m.direction === 'in' && minuteOf(m.ts) >= minuteOf(ts) && isInviteText(m.text)) at = i; // the newest invite
+  }
+  if (at < 0) return msgs.some((m) => m.direction === 'out' && minuteOf(m.ts) > minuteOf(ts));
+  return msgs.slice(at + 1).some((m) => m.direction === 'out');
 }
 
 /** A chat-list time: "19:42", "7:42 PM", "7.42 p.m." means today at that time. Anything
@@ -695,6 +703,8 @@ function startContentScript() {
   let lastUserInput = 0; // your own typing / clicking, to never pull you out of a chat
   document.addEventListener('keydown', (e) => e.isTrusted && (lastUserInput = Date.now()), true);
   document.addEventListener('mousedown', (e) => e.isTrusted && (lastUserInput = Date.now()), true);
+  let lastTyping = 0; // keys only: an auto-reply waits just while you're typing in another chat
+  document.addEventListener('keydown', (e) => e.isTrusted && (lastTyping = Date.now()), true);
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -917,8 +927,9 @@ function startContentScript() {
       }
     });
 
-    // Only a "no" goes out by itself; saying yes to a plan always waits for you.
-    if (clash && inviteMode === 'auto') tickCountdown(card);
+    // Busy (plans or recharge time): the "no" goes out by itself, no questions. Free: saying
+    // yes always waits for you (Send / Not now).
+    if (clash) tickCountdown(card);
     else setStatus(card, 'Nothing is sent until you press Send.');
     if (document.hidden || !document.hasFocus()) {
       toBackground({
@@ -926,7 +937,7 @@ function startContentScript() {
         id: card.id,
         title: r.agreed ? `${displayName(card.chatName)} said yes: ${r.when.label}` : `${displayName(card.chatName)} asked to meet ${asks}`,
         message: `${r.explanation} Reply: “${r.draft}”`,
-        auto: clash && inviteMode === 'auto',
+        auto: clash,
         free: !clash,
       });
     }
@@ -939,7 +950,8 @@ function startContentScript() {
 
   function tickCountdown(card) {
     if (!cards.has(card.id) || card.busy) return;
-    const editing = card.el.matches(':hover') || card.el.getRootNode().activeElement === card.el.querySelector('textarea');
+    // Only typing in the card pauses it (with a 2 s countdown, hovering mustn't stop it).
+    const editing = card.el.getRootNode().activeElement === card.el.querySelector('textarea');
     if (!editing) card.left -= 1;
     if (card.left <= 0) return doSend(card, true);
     setStatus(card, `Sending by itself in ${card.left}s${editing ? ' (paused while you’re here)' : ''} · <a href="#" data-a="stop">Don’t send</a>`);
@@ -958,7 +970,7 @@ function startContentScript() {
     const text = ((card.el.querySelector('textarea') || {}).value || '').trim();
     if (!text) return setStatus(card, 'Write a reply first.');
     // Sending by itself never pulls you out of a chat you're in the middle of.
-    if (auto && currentChat() !== card.chatName && Date.now() - lastUserInput < 5_000) {
+    if (auto && currentChat() !== card.chatName && Date.now() - lastTyping < 3_000) {
       setStatus(card, 'Waiting until you’ve stopped typing… · <a href="#" data-a="stop">Don’t send</a>');
       card.timer = setTimeout(() => doSend(card, true), 2_000);
       return;

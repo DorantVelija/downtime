@@ -3,10 +3,27 @@ import { notify } from '../notifications.js';
 import { dateKey } from '../routines/materialize.js';
 import { dayWord } from './planner.js';
 import { planFixes, listParked, bestRestoreDay, autoFixWeek, restorePreview } from './fixWeek.js';
-import { runAutopilot } from '../autopilot/recovery.js';
+import { runAutopilotFresh, setEnergyMood } from '../autopilot/recovery.js';
 
 export async function reactToEnergy(level: number): Promise<string> {
-  await runAutopilot();
+  // The autopilot re-sizes today's and tomorrow's recharge time to how you feel.
+  setEnergyMood(level);
+  const r = await runAutopilotFresh();
+  const n = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`;
+  let adjusted = '';
+  if (r.enabled && level >= 4 && (r.updated || r.removed)) {
+    adjusted = `Feeling good, so today and tomorrow need less recharge time: ${[r.updated ? `${n(r.updated, 'block')} shorter` : '', r.removed ? `${n(r.removed, 'block')} removed` : ''].filter(Boolean).join(', ')}.`;
+  } else if (r.enabled && level <= 2 && (r.updated || r.created)) {
+    adjusted = `Running low, so today and tomorrow get more recharge time: ${[r.created ? `${n(r.created, 'new block')}` : '', r.updated ? `${n(r.updated, 'block')} longer` : ''].filter(Boolean).join(', ')}.`;
+  } else if (r.enabled && level === 3 && (r.updated || r.created || r.removed)) {
+    adjusted = 'Recharge time back to normal for today and tomorrow.';
+  }
+  if (adjusted) notify('autopilot', level >= 4 ? 'Less recharge time needed' : level <= 2 ? 'More recharge time' : 'Recharge time back to normal', adjusted, { dedupeKey: `mood-${Date.now()}` });
+  const said = await reactRest(level);
+  return (adjusted ? ` ${adjusted}` : '') + said;
+}
+
+async function reactRest(level: number): Promise<string> {
   const today = new Date();
   const tomorrow = new Date();
   tomorrow.setDate(today.getDate() + 1);

@@ -457,7 +457,7 @@ async function clearDemoNow(opts: { kick?: boolean }): Promise<{ ok: true; messa
   db.prepare("DELETE FROM heart_samples WHERE source = 'demo'").run();
   db.prepare("DELETE FROM screen_hours WHERE source = 'demo'").run();
   db.prepare("DELETE FROM energy_checkins WHERE source = 'demo'").run();
-  db.prepare("DELETE FROM app_settings WHERE key IN ('demo_rain', 'demo_state')").run();
+  db.prepare("DELETE FROM app_settings WHERE key IN ('demo_rain', 'demo_state', 'energy_mood')").run();
   if (state) {
     db.prepare('DELETE FROM notifications WHERE id > ?').run(state.noteMark);
     const prefs = getPreferences();
@@ -512,7 +512,7 @@ const WIPE = [
 function wipeLocal(): void {
   db.transaction(() => {
     for (const t of WIPE) db.prepare(`DELETE FROM ${t}`).run();
-    db.prepare("DELETE FROM app_settings WHERE key IN ('demo_state', 'demo_rain', 'autofix_skip')").run();
+    db.prepare("DELETE FROM app_settings WHERE key IN ('demo_state', 'demo_rain', 'autofix_skip', 'energy_mood')").run();
   })();
 }
 

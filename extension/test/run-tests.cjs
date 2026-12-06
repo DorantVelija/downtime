@@ -237,6 +237,14 @@ test('youRepliedSince: only your messages from that minute on', () => {
   ];
   assert.equal(lib.youRepliedSince(msgs, t0), false);
   assert.equal(lib.youRepliedSince([...msgs, { direction: 'out', ts: t0 + 2 * min, text: 'sure' }], t0), true);
+  // Fast tests in one minute: your reply to the first invite doesn't answer the second one.
+  const same = [
+    { direction: 'in', ts: t0, text: 'drinks tonight?' },
+    { direction: 'out', ts: t0, text: 'Sorry, I’m busy tonight' },
+    { direction: 'in', ts: t0, text: 'wanna hang out tonight at 9pm?' },
+  ];
+  assert.equal(lib.youRepliedSince(same, t0), false);
+  assert.equal(lib.youRepliedSince([...same, { direction: 'out', ts: t0, text: 'no sorry' }], t0), true);
 });
 
 console.log('chat list (invites in chats you have not opened)');
