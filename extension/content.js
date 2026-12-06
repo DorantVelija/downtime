@@ -677,7 +677,7 @@ function startContentScript() {
   // "auto" mode it sends by itself after a countdown you can stop. Works for the open chat
   // and for unread chats in the list (from the preview), with a desktop notification when
   // WhatsApp isn't in front. Replies you send from the phone or web app go out from here too.
-  const AUTO_SEND_SECONDS = 30;
+  const AUTO_SEND_SECONDS = 2; // short for live demos
   let inviteMode = 'ask'; // 'off' | 'ask' | 'auto'
   let handledInvites = [];
   chrome.storage.local.get(['inviteMode', 'inviteHelper', 'handledInvites'], (d) => {
@@ -958,9 +958,9 @@ function startContentScript() {
     const text = ((card.el.querySelector('textarea') || {}).value || '').trim();
     if (!text) return setStatus(card, 'Write a reply first.');
     // Sending by itself never pulls you out of a chat you're in the middle of.
-    if (auto && currentChat() !== card.chatName && Date.now() - lastUserInput < 20_000) {
+    if (auto && currentChat() !== card.chatName && Date.now() - lastUserInput < 5_000) {
       setStatus(card, 'Waiting until you’ve stopped typing… · <a href="#" data-a="stop">Don’t send</a>');
-      card.timer = setTimeout(() => doSend(card, true), 10_000);
+      card.timer = setTimeout(() => doSend(card, true), 2_000);
       return;
     }
     card.busy = true;

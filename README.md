@@ -282,7 +282,7 @@ at once with a reply you can edit:
 
 It works for the open chat and for unread chats in the list, and shows a desktop notification
 with the same buttons when WhatsApp isn't in front. In the popup choose **Ask me** (default:
-nothing goes out until you press Send), **Send by itself after 30 seconds** (only a "no", never a
+nothing goes out until you press Send), **Send by itself after 2 seconds** (only a "no", never a
 yes; **Don't send** stops it, and it never pulls you out of a chat you're typing in), or **Off**.
 The same reply shows in the web and phone apps: **Send on WhatsApp** / **Say yes on WhatsApp**
 sends it from WhatsApp Web on your computer, if it's open. It never sends if you've already

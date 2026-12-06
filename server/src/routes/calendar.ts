@@ -7,6 +7,7 @@ import {
   exchangeCodeForTokens,
   getConnectionInfo,
   disconnectGoogle,
+  CalendarAccessNotGranted,
 } from '../calendar/googleClient.js';
 import { syncGoogleCalendar } from '../calendar/sync.js';
 import { runAutopilot } from '../autopilot/recovery.js';
@@ -26,7 +27,22 @@ calendarRouter.get('/google/connect', (_req, res) => {
 
 calendarRouter.get('/google/callback', async (req, res) => {
   const code = req.query.code as string | undefined;
-  if (!code) return res.status(400).send('Missing authorization code.');
+  const page = (title: string, body: string) =>
+    `<!doctype html><meta charset="utf-8"><title>Downtime</title><div style="font:16px system-ui;max-width:560px;margin:60px auto;line-height:1.5">` +
+    `<h2>${title}</h2>${body}<p><a href="/api/calendar/google/connect">Try again</a> &nbsp;·&nbsp; <a href="${process.env.CLIENT_URL ?? 'http://localhost:5173'}">Back to Downtime</a></p></div>`;
+  if (req.query.error) {
+    // Google said no before giving us anything: nothing was changed here.
+    return res.status(403).send(
+      page(
+        'Google didn’t let this account in',
+        `<p>Google’s answer: <code>${String(req.query.error).replace(/[<>&"]/g, '')}</code>. Your data and the old connection are unchanged.</p>` +
+          `<p><b>Most likely:</b> the Google Cloud app is in <i>Testing</i> mode and this account isn’t a test user. In Google Cloud Console → ` +
+          `<i>Google Auth Platform → Audience</i> (or <i>APIs &amp; Services → OAuth consent screen</i>) → <b>Test users → Add users</b>, add this Gmail address, save, then try again.</p>` +
+          `<p>Or you pressed Cancel on Google’s screen.</p>`
+      )
+    );
+  }
+  if (!code) return res.status(400).send(page('Sign-in didn’t finish', '<p>Google sent no authorization code.</p>'));
 
   try {
     // The account you used last time (kept after Disconnect too).
@@ -46,7 +62,16 @@ calendarRouter.get('/google/callback', async (req, res) => {
     const clientUrl = process.env.CLIENT_URL ?? 'http://localhost:5173';
     res.redirect(`${clientUrl}/?calendar=connected`);
   } catch (err) {
-    res.status(500).send(`Failed to connect Google Calendar: ${err instanceof Error ? err.message : String(err)}`);
+    if (err instanceof CalendarAccessNotGranted) {
+      return res.status(403).send(
+        page(
+          'Calendar access wasn’t ticked',
+          '<p>Google’s screen has a checkbox for <b>“See, edit, share and permanently delete … events”</b> (or “Select all”). It was left unticked, so Downtime ' +
+            'couldn’t read or add events (“insufficient permission”). Nothing was changed. Press Try again and tick it.</p>'
+        )
+      );
+    }
+    res.status(500).send(page('Couldn’t connect Google Calendar', `<p>${(err instanceof Error ? err.message : String(err)).replace(/[<>&]/g, '')}</p>`));
   }
 });
 

@@ -19,7 +19,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       iconUrl: 'icon128.png',
       title: String(msg.title || 'Downtime').slice(0, 120),
       message: String(msg.message || '').slice(0, 400),
-      contextMessage: msg.auto ? 'Downtime · sends by itself in 30s' : 'Downtime',
+      contextMessage: msg.auto ? 'Downtime · sends by itself in 2s' : 'Downtime',
       buttons: msg.auto
         ? [{ title: 'Send now' }, { title: "Don't send" }]
         : msg.free

@@ -13,6 +13,12 @@ function getRedirectUri(): string {
   return process.env.GOOGLE_REDIRECT_URI ?? `http://localhost:${process.env.PORT ?? 4000}/api/calendar/google/callback`;
 }
 
+export class CalendarAccessNotGranted extends Error {
+  constructor() {
+    super('Calendar access was not allowed.');
+  }
+}
+
 export function isGoogleConfigured(): boolean {
   return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 }
@@ -25,7 +31,9 @@ export function getAuthUrl(): string {
   const client = newOAuthClient();
   return client.generateAuthUrl({
     access_type: 'offline',
-    prompt: 'consent', // forces a refresh_token on every connect, not just the first time
+    // consent: a refresh_token on every connect. select_account: always ask which Google
+    // account (otherwise the browser's current one is used silently when switching accounts).
+    prompt: 'consent select_account',
     scope: SCOPES,
   });
 }
@@ -65,6 +73,12 @@ function saveTokens(tokens: Credentials, connectedEmail?: string | null) {
 export async function exchangeCodeForTokens(code: string): Promise<string | null> {
   const client = newOAuthClient();
   const { tokens } = await client.getToken(code);
+  // Google lets you untick the calendar box on its consent screen: then the sign-in works but
+  // every sync fails with "insufficient permission". Refuse it before anything is saved (the
+  // old connection and data stay as they were).
+  if (tokens.scope && !tokens.scope.includes('auth/calendar')) {
+    throw new CalendarAccessNotGranted();
+  }
   client.setCredentials(tokens);
 
   let email: string | null = null;
